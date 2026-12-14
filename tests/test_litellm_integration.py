@@ -1,0 +1,93 @@
+"""Runs against the pinned, real LiteLLM when installed. No AWS inference."""
+import asyncio
+from copy import deepcopy
+
+import pytest
+
+litellm = pytest.importorskip("litellm")
+
+from fastapi import HTTPException
+from litellm.proxy._types import UserAPIKeyAuth
+from litellm.proxy.auth.route_checks import RouteChecks
+
+from bedrock_gateway.admin import CLIENT_ROUTES
+from bedrock_gateway.demo import DemoBedrock
+from gateway_hook import ProjectPolicyHook
+
+
+def test_real_litellm_hook_accepts_project_key_and_rechecks_regional_destinations(report, request_data):
+    hook = ProjectPolicyHook(report=report, bedrock_client=DemoBedrock(), counter=lambda **kwargs: 10)
+    key = UserAPIKeyAuth(api_key="sk-project", team_id="bgw-example", metadata={"gateway_project": "example"})
+    result = asyncio.run(hook.async_pre_call_hook(key, None, request_data, "anthropic_messages"))
+    assert result is request_data
+    assert len(hook.checked) == 1
+    listed = asyncio.run(hook.async_filter_listed_models(key, [request_data["model"], "other-project"]))
+    assert listed == [request_data["model"]]
+
+
+def test_profile_region_change_is_blocked_before_inference(report, request_data):
+    client = DemoBedrock()
+    for detail in client.details.values():
+        detail["models"].append({"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/test"})
+    hook = ProjectPolicyHook(report=report, bedrock_client=client, counter=lambda **kwargs: 10)
+    key = UserAPIKeyAuth(api_key="sk-project", team_id="bgw-example", metadata={"gateway_project": "example"})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(hook.async_pre_call_hook(key, None, request_data, "anthropic_messages"))
+    assert error.value.status_code == 503
+
+
+def test_admin_can_inspect_catalog_but_cannot_use_admin_key_for_inference(report, request_data):
+    hook = ProjectPolicyHook(report=report, bedrock_client=DemoBedrock(), counter=lambda **kwargs: 10)
+    key = UserAPIKeyAuth(api_key="sk-admin", user_role="proxy_admin")
+    assert asyncio.run(hook.async_filter_listed_models(key, [request_data["model"]])) == [request_data["model"]]
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(hook.async_pre_call_hook(key, None, request_data, "anthropic_messages"))
+    assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("route,allowed", [("/v1/messages", True), ("/v1/models", True), ("/key/info", True), ("/bedrock/model/arbitrary/invoke", False), ("/key/generate", False), ("/chat/completions", False)])
+def test_real_litellm_route_allowlist_excludes_native_bypass_routes(route, allowed):
+    key = UserAPIKeyAuth(api_key="sk-project", allowed_routes=CLIENT_ROUTES)
+    assert RouteChecks.key_allowed_routes_grant(route, key) is allowed
+
+
+def test_real_proxy_messages_endpoint_executes_hook_and_returns_anthropic_shape(report, monkeypatch):
+    """Real ASGI route/router/hook; AWS/auth/database are deliberately mocked."""
+    import httpx
+    from litellm import Router
+    from litellm.proxy import proxy_server as proxy
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+    from bedrock_gateway.render import render_litellm
+
+    config = render_litellm(report)
+    for entry in config["model_list"]:
+        entry["litellm_params"]["mock_response"] = "Gateway test passed"
+    router = Router(model_list=config["model_list"], num_retries=0)
+    monkeypatch.setattr(proxy, "llm_router", router)
+    monkeypatch.setattr(proxy, "llm_model_list", config["model_list"])
+    monkeypatch.setattr(proxy, "general_settings", {})
+    hook = ProjectPolicyHook(report=report, bedrock_client=DemoBedrock(), counter=lambda **kwargs: 10)
+    monkeypatch.setattr(litellm, "callbacks", [hook])
+
+    async def auth():
+        return UserAPIKeyAuth(api_key="sk-project", team_id="bgw-example", metadata={"gateway_project": "example"}, models=[m["model_name"] for m in config["model_list"]])
+
+    previous = proxy.app.dependency_overrides.copy()
+    proxy.app.dependency_overrides[user_api_key_auth] = auth
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://test") as client:
+            for model in config["model_list"]:
+                payload = {"model": model["model_name"], "max_tokens": 128, "messages": [{"role": "user", "content": "Hello"}]}
+                response = await client.post("/v1/messages", json=payload)
+                assert response.status_code == 200, response.text
+                assert response.json()["type"] == "message"
+                assert response.json()["content"][0]["text"] == "Gateway test passed"
+                response = await client.post("/v1/messages", json={**payload, "max_tokens": 999999})
+                assert response.status_code == 400
+                assert "output limit" in response.text
+    try:
+        asyncio.run(exercise())
+    finally:
+        proxy.app.dependency_overrides.clear()
+        proxy.app.dependency_overrides.update(previous)
+        router.reset()

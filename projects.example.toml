@@ -1,0 +1,21 @@
+# No account/model availability is assumed. First run discover, review the
+# discovered base_model values, then add the exact IDs you approve below.
+region = "eu-west-2"
+gateway_url = "http://127.0.0.1:4000"
+profile_recheck_seconds = 60
+catalog_max_age_hours = 24
+
+[projects.example]
+display_name = "Example project"
+tag_key = "Project"
+tag_value = "example"
+# Instead of tags, set exact application profile ARNs here. When nonempty,
+# this list takes precedence over tags. Never put system/cross-region IDs here.
+profile_arns = []
+approved_model_ids = []
+budget_usd = 10.0
+budget_duration = "30d"
+max_estimated_input_tokens = 32000
+max_output_tokens = 4096
+max_input_bytes = 1000000
+rpm_limit = 20

@@ -1,0 +1,16 @@
+# Workplace pilot acceptance
+
+These steps require your real AWS credentials and approved local tooling. They have not been performed against your workplace account.
+
+1. **Discover:** configure `eu-west-2`, your real project selector and exact approved model IDs. Confirm names/ARNs against your existing project records. A profile with any other destination region must appear as excluded. Missing permissions must not approve a profile.
+2. **Start:** choose Start gateway. Check `docker compose ps` and `docker compose logs gateway`. Confirm the callback loads without an import error and PostgreSQL is healthy. The pinned LiteLLM Docker image and mounted AWS credentials need validation in your Docker environment.
+3. **List:** authenticate `/v1/models` with project A's generated key. Only A's approved aliases should appear. Repeat with B. In the project screen, confirm the profile ARN and base model match the chosen project.
+4. **Isolate:** make a `/v1/messages` request for B's alias using A's key. Expect a denial. Attempt `/bedrock/model/.../invoke` with a project key; expect a route denial. Neither request should invoke a model. The master key should be rejected for inference by the project hook.
+5. **Smoke test:** make one short text request using the existing Anthropic SDK style with a project key, first non-streaming and then streaming. Check the selected application inference profile's CloudWatch metrics/invocation logging if enabled. Do not infer success from catalogue visibility alone.
+6. **Claude Code:** launch with the project/model selector. In Claude Code, check `/status`, ask it to explain a tiny local sample file, and then request a harmless edit that exercises a tool call. Confirm `/model` discovery shows the permitted aliases and check the gateway logs for the actual model/profile. Existing managed/user/project settings can override environment routing.
+7. **Limits:** request `max_tokens` above the project cap; expect denial before inference. Submit a system/tool prompt beyond the estimated context cap; expect denial. Set a very small pilot budget and verify LiteLLM rejects subsequent requests after it is consumed. Budget verification incurs a small amount of real model usage; choose an amount deliberately. Compare gateway spend with AWS usage, including cache costs and failed/interrupted streams.
+8. **Persistence:** stop and restart with the menu. Verify usage, project teams and virtual keys remain in PostgreSQL. A lost database connection must not admit unverifiable budgeted requests.
+9. **Regional failure:** remove `GetInferenceProfile` permission in an isolated test role, or use a controlled test fixture. After the 60-second verification cache expires, requests must fail closed. Do not change production inference profiles to test this.
+10. **Second computer:** download/extract a clean source ZIP, run Setup, and try the demo. For local inference, authenticate that computer normally and configure the same project. Transfer only deliberately selected client credentials through your approved secret-sharing method; never copy `.env`, the database volume, or the complete `client-keys.json` to another user.
+
+Record the actual LiteLLM, Claude Code, model and region versions used, task outcome, latency, retries and total cost. Compare cost per completed task before choosing a cheaper default.
