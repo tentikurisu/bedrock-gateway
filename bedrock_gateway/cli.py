@@ -10,10 +10,10 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from .config import ConfigError, atomic_json, read_config, read_env, read_json
+from .config import ConfigError, atomic_json, read_config, read_env, read_json, write_env
 
 
-def initialize(root: Path, aws_profile: str):
+def initialize(root: Path, aws_profile: str | None = None, aws_auth: str = "auto"):
     config_path = root / "projects.toml"
     if not config_path.exists():
         shutil.copyfile(Path(__file__).resolve().parent.parent / "projects.example.toml", config_path)
@@ -26,18 +26,36 @@ def initialize(root: Path, aws_profile: str):
             "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
             "UI_PASSWORD": secrets.token_urlsafe(24),
             "AWS_HOME": (Path.home() / ".aws").as_posix(),
-            "AWS_PROFILE": aws_profile,
+            "GATEWAY_AWS_AUTH": aws_auth,
+            "GATEWAY_AWS_PROFILE": aws_profile or os.environ.get("AWS_PROFILE", "default"),
             "GATEWAY_REGION": config["region"],
         }
-        env_path.write_text("\n".join(f"{name}={value}" for name, value in env.items()) + "\n", encoding="utf-8")
-    print("Created projects.toml and local secrets in .env (existing files preserved).")
+        write_env(env_path, env)
+    else:
+        env = read_env(env_path)
+        env["GATEWAY_AWS_AUTH"] = aws_auth
+        env["GATEWAY_AWS_PROFILE"] = aws_profile or env.get("GATEWAY_AWS_PROFILE") or env.get("AWS_PROFILE") or os.environ.get("AWS_PROFILE", "default")
+        env.pop("AWS_PROFILE", None)
+        write_env(env_path, env)
+    print("Prepared projects.toml and local gateway settings in .env; existing gateway secrets retained.")
     print("Next: set your project tag or profile ARNs, then run discover.")
 
 
 def docker(root: Path, args: list[str]):
     if not shutil.which("docker"):
-        raise ValueError("Docker Desktop / Docker Compose is required for the live gateway. The demo works without it.")
-    result = subprocess.run(["docker", "compose", *args], cwd=root, check=False)
+        raise ValueError("Docker Engine or Docker Desktop with Compose v2 is required for the live gateway. The demo works without it.")
+    command = ["docker", "compose", "-f", str(root / "compose.yaml")]
+    runner_env = None
+    if args[:1] != ["down"]:
+        import yaml
+        from .aws_auth import compose_auth, resolve_auth
+        overlay, runner_env = compose_auth(resolve_auth(root))
+        state = root / "state"
+        state.mkdir(exist_ok=True)
+        overlay_path = state / "compose.aws.yaml"
+        overlay_path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
+        command.extend(["-f", str(overlay_path)])
+    result = subprocess.run([*command, *args], cwd=root, env=runner_env, check=False)
     if result.returncode:
         raise ValueError(f"Docker Compose failed with exit code {result.returncode}")
 
@@ -60,12 +78,14 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory containing compose.yaml and projects.toml")
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="Create editable project settings and random local credentials")
-    init.add_argument("--aws-profile", default=os.environ.get("AWS_PROFILE", "default"))
+    init.add_argument("--aws-profile", help="Named profile in the AWS credentials/config files")
+    init.add_argument("--aws-auth", choices=("auto", "env", "profile"), default="auto")
     sub.add_parser("doctor", help="Check prerequisites without invoking a model")
     sub.add_parser("menu", help="Open the interactive all-in-one menu")
     sub.add_parser("configure", help="Configure a project and approve its discovered models interactively")
     discovery = sub.add_parser("discover", help="Read AWS application inference profiles and verify destinations")
     discovery.add_argument("--aws-profile")
+    discovery.add_argument("--aws-auth", choices=("auto", "env", "profile"))
     sub.add_parser("render", help="Generate LiteLLM config and a scoped IAM policy template")
     sub.add_parser("up", help="Start the gateway and persistent database with Docker Compose")
     sub.add_parser("down", help="Stop containers; keep the database volume")
@@ -75,6 +95,7 @@ def main(argv=None):
     launch = sub.add_parser("claude", help="Launch Claude Code through a project-scoped key")
     launch.add_argument("--project", required=True)
     launch.add_argument("--model", help="Approved model alias; defaults to an interactive selection")
+    launch.add_argument("--cwd", type=Path, help="Code repository/folder to open in Claude Code")
     launch.add_argument("extra", nargs=argparse.REMAINDER)
     for command in ("portal", "demo"):
         serve = sub.add_parser(command, help="Open the project screen" if command == "portal" else "Try the project screen without AWS or Docker")
@@ -89,7 +110,10 @@ def main(argv=None):
             (menu if args.command == "menu" else configure)(root)
             return
         if args.command == "init":
-            initialize(root, args.aws_profile)
+            if args.aws_auth == "env" and args.aws_profile:
+                raise ValueError("Choose either --aws-auth env or --aws-profile, not both")
+            mode = "profile" if args.aws_profile and args.aws_auth == "auto" else args.aws_auth
+            initialize(root, args.aws_profile, mode)
             return
         if args.command == "doctor":
             print(f"Python: {sys.version.split()[0]}")
@@ -106,10 +130,12 @@ def main(argv=None):
             config = read_config(root / "projects.toml")
             gateway_url = config.get("gateway_url", "http://127.0.0.1:4000")
             if args.command == "discover":
-                import boto3
+                from .aws_auth import create_session, resolve_auth, save_selection
                 from .discovery import discover
-                profile_name = args.aws_profile or read_env(root / ".env").get("AWS_PROFILE") or os.environ.get("AWS_PROFILE")
-                session = boto3.Session(profile_name=profile_name, region_name=config["region"])
+                auth = resolve_auth(root, mode=args.aws_auth, profile=args.aws_profile)
+                if args.aws_auth is not None or args.aws_profile is not None:
+                    save_selection(root, auth)
+                session = create_session(auth, config["region"])
                 client = session.client("bedrock", region_name=config["region"])
                 report = discover(config, client)
                 atomic_json(state / "catalog.json", report)
@@ -171,7 +197,7 @@ def main(argv=None):
                             raise ValueError("Invalid model number")
                         model = project["models"][choice - 1]
                 extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-                raise SystemExit(launch_claude(project, model, extra))
+                raise SystemExit(launch_claude(project, model, extra, cwd=args.cwd))
         from .portal import create_app
         import uvicorn
         print(f"{'DEMO: synthetic profiles, no LLM calls. ' if args.command == 'demo' else ''}Project screen: http://127.0.0.1:{args.port}")

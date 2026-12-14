@@ -62,6 +62,19 @@ def test_config_roundtrip_and_wildcard_approval_rejected(tmp_path):
         write_config(path, config)
 
 
+def test_claude_can_launch_in_a_selected_code_folder(monkeypatch, tmp_path):
+    from bedrock_gateway.admin import launch_claude
+    monkeypatch.setattr("shutil.which", lambda command: "/test/claude")
+    calls = []
+    def call(command, **kwargs):
+        calls.append((command, kwargs))
+        return 0
+    monkeypatch.setattr("subprocess.call", call)
+    project = {"models": ["example-alias"], "key": "sk-project", "gateway_url": "http://127.0.0.1:4000"}
+    assert launch_claude(project, "example-alias", [], cwd=tmp_path) == 0
+    assert calls[0][1]["cwd"] == tmp_path.resolve()
+
+
 def test_provisioning_uses_team_budget_and_scoped_keys_without_revealing_secret(report, tmp_path):
     requests = []
     def upstream(request):

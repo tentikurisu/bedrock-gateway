@@ -83,8 +83,12 @@ def claude_environment(project: dict, model: str) -> dict[str, str]:
     return env
 
 
-def launch_claude(project: dict, model: str, extra: list[str]) -> int:
+def launch_claude(project: dict, model: str, extra: list[str], cwd: Path | None = None) -> int:
     executable = shutil.which("claude")
     if not executable:
         raise ValueError("Claude Code is not on PATH. Install it using your approved method, then reopen Setup.")
-    return subprocess.call([executable, *extra], env=claude_environment(project, model), shell=False)
+    if cwd is not None:
+        cwd = cwd.expanduser().resolve()
+        if not cwd.is_dir():
+            raise ValueError("The code folder does not exist or is not a directory")
+    return subprocess.call([executable, *extra], cwd=cwd, env=claude_environment(project, model), shell=False)

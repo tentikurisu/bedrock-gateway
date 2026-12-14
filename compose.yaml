@@ -26,11 +26,8 @@ services:
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?Run init first}
       UI_USERNAME: admin
       UI_PASSWORD: ${UI_PASSWORD:?Run init first}
-      AWS_PROFILE: ${AWS_PROFILE:-default}
       AWS_REGION: ${GATEWAY_REGION:-eu-west-2}
       AWS_DEFAULT_REGION: ${GATEWAY_REGION:-eu-west-2}
-      AWS_CONFIG_FILE: /root/.aws/config
-      AWS_SHARED_CREDENTIALS_FILE: /root/.aws/credentials
       AWS_EC2_METADATA_DISABLED: 'true'
       PYTHONPATH: /app
       GATEWAY_CATALOG: /app/state/catalog.json
@@ -42,7 +39,6 @@ services:
       - ./state/litellm.yaml:/app/state/litellm.yaml:ro
       - ./gateway_hook.py:/app/gateway_hook.py:ro
       - ./bedrock_gateway:/app/bedrock_gateway:ro
-      - ${AWS_HOME:?Set by init}:/root/.aws:ro
     depends_on:
       postgres:
         condition: service_healthy

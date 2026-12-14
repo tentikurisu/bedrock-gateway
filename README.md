@@ -1,83 +1,186 @@
 # Bedrock Project Gateway
 
-A local LiteLLM gateway and project launcher for Claude Code, initially configured for **London (`eu-west-2`)**. Download this folder, run Setup, and use the menu. The same source works on Windows, macOS and Linux with Python 3.11+; the live gateway also needs Docker Compose, AWS credentials and Claude Code.
+Use Claude Code and applications that already speak the Anthropic Messages API with approved AWS Bedrock models, including alternatives to Claude where their capabilities are suitable. Keep model selection, project attribution, budgets and request limits in one place.
 
-This is a proof of concept. It includes a working offline catalogue demo. Real model calls require your workplace AWS environment; a successful offline demo does not establish model availability or Claude Code compatibility.
+This project packages **LiteLLM** with project discovery, regional checks, a local project screen and a Claude Code launcher. LiteLLM handles API translation; this project handles onboarding and project policy. It starts as a local proof of concept, with a path towards a persistent shared AWS gateway.
 
-## Start here
+**Linux and Windows are supported by the source and setup scripts. AWS access keys can come from terminal environment variables or the AWS credentials file. SSO and a GitHub connection are not required for those methods.** The initial inference region is **London (`eu-west-2`)**. Live AWS/Docker/Claude Code acceptance still needs testing in your workplace environment.
 
-**Windows:** extract the ZIP, open the folder, and double-click **`Setup.cmd`**. It creates `.venv` inside the project, installs dependencies there, and opens the menu. Python must already be installed and available as `py` or `python`.
+## How it works
 
-**macOS / Linux:** extract the ZIP and run:
+```mermaid
+flowchart LR
+    A[Claude Code / Anthropic SDK app] --> B[Local LiteLLM gateway]
+    B --> C[Project application inference profile]
+    C --> D[Approved Bedrock model in eu-west-2]
+    E[Project configuration and discovery] --> B
+    B --> F[(PostgreSQL budgets and usage)]
+```
+
+An administrator selects a project's application inference profiles and approves their exact underlying model IDs. Discovery verifies that every destination is in the configured region, then exposes a project-scoped model alias. LiteLLM calls Bedrock using the selected **application inference profile ARN**, retaining project usage attribution.
+
+The project screen shows profile names, model IDs, ARNs, aliases, region and configured limits. The request path is **Claude Code → LiteLLM → Bedrock**; the screen does not relay prompts. Existing Anthropic SDK calls keep their request shape and configure a gateway URL, project key and alias. Native boto3/Bedrock-runtime API compatibility is not included in this first version.
+
+## Prerequisites
+
+| Requirement | Linux | Windows |
+|---|---|---|
+| Python 3.11+ | `python3`, with venv/pip support for your distribution | `py` or `python` on PATH |
+| Docker with Compose v2 | Docker Engine plus Compose plugin, or Docker Desktop | Docker Desktop using Linux containers |
+| Claude Code | Installed and available as `claude` | Installed and available as `claude` |
+| AWS credentials | Terminal access keys or existing credentials file | Terminal access keys or existing credentials file |
+
+The AWS CLI is optional for key/file authentication, but useful for checking identity and permissions. Setup downloads Python packages and Docker images, so use your workplace's normal installation and network settings. It creates `.venv` inside this folder and does not install system packages.
+
+On Linux, run setup as your normal user with Docker access. Running through `sudo` can change the home directory and remove exported AWS variables. If Python's venv/pip support is missing, install it through your distribution's normal package-management process first.
+
+## Start on Linux or Windows
+
+Download/extract the source folder or clone your own repository. Supply credentials using either method below, then run:
 
 ```sh
+# Linux, from the tool folder:
 sh setup.sh
 ```
 
-Choose **1 — Try demo** first. A project screen opens at <http://127.0.0.1:8080>, with two synthetic profiles and an excluded cross-region example. No AWS login, Docker, or model calls are needed. Ctrl+C returns to the menu.
-
-The setup script needs internet access to install Python dependencies. It does not install system software or change your AWS configuration. On another computer, download the source and run Setup again; do not copy `.venv` between computers.
-
-## Connect a real project
-
-1. Install Docker Desktop / Docker Compose, AWS CLI and Claude Code using your workplace's approved method. Start Docker. Sign in with your existing AWS profile, for example `aws sso login --profile work`.
-2. Run Setup and choose **2 — Configure a project**. Enter your AWS profile, project ID, and either exact application inference profile ARNs or an exact project tag key/value. The default tag key is `Project`; change it to match your organisation.
-3. The tool lists matching profiles, validates their destination regions, and asks which exact underlying model IDs you approve. An empty model allowlist authorizes no models. A model being discovered does not prove the role can invoke it.
-4. Choose **3 — Start gateway + open project screen**. This starts LiteLLM and PostgreSQL, waits for startup, provisions the project teams/keys, and opens the project screen. Docker downloads the images on first use.
-5. Copy your project's `key` value from `state/client-keys.json` into the project screen. Use **4 — Launch Claude Code** from the menu to select a project and model. Keys are never placed in the copied command.
-
-The initial AWS role needs `bedrock:ListInferenceProfiles`, `bedrock:GetInferenceProfile` and `bedrock:ListTagsForResource`. Invocation needs `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` for the approved profiles and their backing foundation models. Explicit ARN selection avoids tag reads. AWS SSO credentials are mounted read-only into the local container; rerun your normal SSO login when they expire. A company SSO/credential-process setup may need a different container credential arrangement.
-
-The generated `state/iam-policy.json` is a scoped runtime-role starting point. The discovery identity may need broader **read** access to inspect candidate profiles/tags. Apply IAM changes through your existing AWS administration process. This tool does not change IAM or create inference profiles.
-
-## What it provides
-
-| Capability | Implementation |
-|---|---|
-| Claude Code → Bedrock | Claude Code sends Anthropic `/v1/messages` to LiteLLM; LiteLLM invokes the selected application inference profile. |
-| Familiar application API | Existing Anthropic SDK callers can keep their Messages calls and change base URL, key and model alias. |
-| Project catalogue | CLI discovery plus a local web screen showing profile name, ARN, base model, alias and verified region. |
-| Project identity | A restricted virtual key and LiteLLM team per project. Identity comes from the authenticated key, not a client-supplied project field. |
-| Approved models | Exact foundation model ID approval **and** project tag/ARN matching. Request-time checks and `/v1/models` listing both enforce project membership. |
-| Regional restriction | Inspect `GetInferenceProfile.models[].modelArn`; require every destination to be in the configured region. Never infer residency from the profile name or source ARN alone. |
-| Project budgets | Native LiteLLM key and shared team budgets, backed by persistent PostgreSQL. Default $10 per 30 days; editable per project. |
-| Request limits | Estimated input tokens (including system prompt and tools), output `max_tokens`, input bytes, request rate and parallelism. |
-| Admin console | LiteLLM at <http://127.0.0.1:4000/ui>. Username `admin`, password in `.env`. |
-| No surprise premium fallback | No configured cross-model fallbacks. The launcher maps Claude's model tiers and subagent default to the selected alias. |
-
-The portal runs on loopback and only reads the catalogue/credential information. It holds a pasted project key in page memory, does not persist it, and has no master-key access. The live request path is directly **Claude Code → LiteLLM → Bedrock**; the portal does not relay prompts.
-
-## Commands and settings
-
-After Setup, use `.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS/Linux. Activating that environment also lets you use `python` or `bedrock-gateway`.
-
-```sh
-python -m bedrock_gateway menu
-python -m bedrock_gateway demo
-python -m bedrock_gateway doctor
-python -m bedrock_gateway init --aws-profile work
-python -m bedrock_gateway configure
-python -m bedrock_gateway discover --aws-profile work
-python -m bedrock_gateway render
-python -m bedrock_gateway up
-python -m bedrock_gateway provision
-python -m bedrock_gateway portal
-python -m bedrock_gateway models --project payments
-python -m bedrock_gateway claude --project payments
-python -m bedrock_gateway down
+```powershell
+# Windows PowerShell, from the tool folder:
+.\Setup.cmd
 ```
 
-`projects.toml` is the administrator's configuration. `projects.example.toml` documents its fields. Multiple `[projects.<id>]` sections are supported. Explicit `profile_arns` take precedence over tag matching. `approved_model_ids` must contain exact backing foundation model IDs, without `bedrock/`, wildcards or geographic prefixes.
+Windows users can also double-click `Setup.cmd` when using file-based credentials. **Terminal-only variables require starting Setup from that same terminal**; File Explorer does not inherit a separate terminal's variables.
 
-When changing model approvals, profile assignments or context limits: edit `projects.toml`, run `discover`, run `up`, and run `provision`. `up` recreates the gateway container to load the new catalogue and keeps the database volume. Existing saved keys are updated rather than recreated. Revoke obsolete project keys in the admin console before removing a project from configuration; removal from the catalogue prevents new calls after restart, but does not delete the database credential.
+Choose **1 — Try demo** to see the interface without AWS, Docker or model calls. It displays synthetic example profiles, not an availability list. Choose **2 — Configure a project** for real discovery, then **3 — Start gateway + open project screen**.
 
-The catalogue expires after 24 hours by default. Rediscover, restart and provision at least daily during a pilot. A request-time hook rechecks each profile's identity, ACTIVE status and actual destinations against AWS every 60 seconds; verification failures deny inference. This cached check leaves a short verification interval, so enforce the organisation's regional policy with IAM/SCPs as well. Profile discovery snapshots alone are not an AWS residency boundary.
+## AWS login option A: terminal environment variables
 
-Gateway port: `4000`. Project screen port: `8080` (override with `portal --port 8081`). Both bind to `127.0.0.1`. `down` stops services and retains the database volume. `doctor` checks local commands without probing credentials or invoking a model.
+Use the access-key pair supplied by your workplace. These values are placeholders.
+
+```sh
+# Linux:
+export AWS_ACCESS_KEY_ID='YOUR_ACCESS_KEY_ID'
+export AWS_SECRET_ACCESS_KEY='YOUR_SECRET_ACCESS_KEY'
+export AWS_DEFAULT_REGION='eu-west-2'
+# Include only when your credentials have a session token:
+export AWS_SESSION_TOKEN='YOUR_SESSION_TOKEN'
+sh setup.sh
+```
+
+```powershell
+# Windows PowerShell:
+$env:AWS_ACCESS_KEY_ID = 'YOUR_ACCESS_KEY_ID'
+$env:AWS_SECRET_ACCESS_KEY = 'YOUR_SECRET_ACCESS_KEY'
+$env:AWS_DEFAULT_REGION = 'eu-west-2'
+# Include only when your credentials have a session token:
+$env:AWS_SESSION_TOKEN = 'YOUR_SESSION_TOKEN'
+.\Setup.cmd
+```
+
+Choose `env` in the wizard, or leave `auto` selected. No named profile or `.aws` directory is needed. If switching to a key pair without a session token, remove any old `AWS_SESSION_TOKEN` from the terminal.
+
+Host discovery and the Docker gateway use the same selected key pair. Keys pass to Docker through the subprocess environment; setup does not write them into source, `projects.toml`, generated YAML or the tool's `.env`. The container retains its supplied environment until recreated. After renewing terminal credentials, run **Start gateway** again from the terminal containing the new values.
+
+## AWS login option B: credentials file
+
+Use your existing credentials file at `~/.aws/credentials` on Linux or `%USERPROFILE%\.aws\credentials` on Windows. For example:
+
+```ini
+[work]
+aws_access_key_id = YOUR_ACCESS_KEY_ID
+aws_secret_access_key = YOUR_SECRET_ACCESS_KEY
+# Include only when supplied with temporary credentials:
+aws_session_token = YOUR_SESSION_TOKEN
+```
+
+Choose `profile` in the wizard and enter `work`. If the file uses `[default]`, enter `default`. A separate AWS config file is not needed for a simple access-key profile. Existing file-based SSO profiles remain usable where cached credentials work in Docker, but are not required.
+
+Selected files mount read-only into the gateway. Custom locations work through `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`. The standard `.aws` directory also mounts read-only when present, preserving existing SSO cache access. Recreate the gateway after rotating file credentials too.
+
+**Selection rules:** `auto` uses a complete terminal key pair first, otherwise a file profile. A partial terminal pair produces an error. `env` requires terminal keys. `profile` selects the saved file profile even if terminal access keys or a different `AWS_PROFILE` exist. An explicit `--aws-profile work` also selects file authentication; explicit discovery selections are saved for the next gateway start. Only the chosen mode/profile name is stored as `GATEWAY_AWS_AUTH` / `GATEWAY_AWS_PROFILE` in the local `.env`.
+
+An **AWS credentials profile** selects an account/role. A **Bedrock application inference profile** identifies a model resource for project usage/billing. They are different things.
+
+## Configure your first project
+
+Choose **2 — Configure a project** and provide:
+
+| Input | Example / meaning |
+|---|---|
+| AWS authentication | `env`, `profile` or `auto` |
+| Credentials profile | `work` or `default`; prompted only for file authentication |
+| Project ID and display name | `payments` / `Payments development` |
+| Application inference profiles | Exact approved ARNs, or a project tag key/value |
+| Budget | Default **$10 USD per 30 days** |
+| Output cap | Default **4,096 tokens per request** |
+| Estimated input cap | Default **32,000 tokens per request** |
+
+For the first trial, explicit ARNs are useful if the project's tag convention is unknown. With a blank ARN list, the wizard asks for a tag key/value. Explicit ARNs take precedence over tags. The tool reads existing profiles; it does not create profiles or change IAM.
+
+Discovery checks actual `GetInferenceProfile.models[].modelArn` destinations. A London source ARN alone does not prove London-only inference. Cross-region, inactive, unverifiable and unapproved profiles are excluded. The wizard asks which exact backing foundation model IDs you approve; an empty allowlist authorizes no models. Discovery does not prove permission to invoke a model.
+
+Your identity needs `bedrock:ListInferenceProfiles`, `bedrock:GetInferenceProfile`, and, for tag selection, `bedrock:ListTagsForResource`. Invocation needs `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on approved profiles and their backing models. `state/iam-policy.json` is a runtime-role starting point; discovery may need broader read permissions. Apply IAM changes through your existing administration process.
+
+## Start the gateway and launch Claude Code
+
+Choose **3 — Start gateway + open project screen**. It starts LiteLLM/PostgreSQL, waits for startup and provisions project teams/keys. The first run downloads the Docker images.
+
+- Project screen: <http://127.0.0.1:8080>
+- LiteLLM endpoint: <http://127.0.0.1:4000>
+- Administrator console: <http://127.0.0.1:4000/ui>
+
+Copy your project's `key` from `state/client-keys.json` into the project screen. It lists only permitted profiles and holds that key in page memory without persisting it. The administrator username is `admin`; the generated password is in `.env`.
+
+Leave the screen running and use another terminal for Claude Code, or press Ctrl+C to return to the menu while Docker continues running. Choose **4 — Launch Claude Code**, select the project, enter your code folder and choose a model. Direct launch is also supported:
+
+```sh
+# Linux: absolute paths allow launching from another directory.
+sh /path/to/bedrock-project-gateway/setup.sh claude --project payments --cwd /path/to/your-code
+```
+
+```powershell
+# Windows PowerShell:
+& 'C:\Dev\bedrock-project-gateway\Setup.cmd' claude --project payments --cwd 'C:\Dev\your-code'
+```
+
+The launcher configures the gateway for that process and maps Claude's tiers/subagent default to the chosen alias. User/project/managed Claude settings can override environment values; verify `/status` and gateway logs. Try a short text task followed by a harmless tool-based task, then check the chosen profile's AWS usage.
+
+## Admin controls and daily use
+
+`projects.toml` is the source of project policy; `projects.example.toml` explains its fields. Multiple `[projects.<id>]` sections are supported. Approve exact foundation model IDs without `bedrock/`, wildcards or geographic prefixes.
+
+Native LiteLLM key/shared-team budgets use persistent PostgreSQL. The tool adds estimated-input, output, input-byte, rate and parallelism controls. No cross-model fallback is configured. The LiteLLM console provides budget/usage inspection; later provisioning reapplies configured budgets.
+
+After changing policy or refreshing discovery, run from the tool folder in a terminal with your credentials:
+
+```sh
+# Linux:
+sh setup.sh discover
+sh setup.sh up
+sh setup.sh provision
+```
+
+```powershell
+# Windows:
+.\Setup.cmd discover
+.\Setup.cmd up
+.\Setup.cmd provision
+```
+
+`up` recreates the gateway to load changes/renewed credentials and retains the database. Allow startup to finish before `provision`. The catalogue expires after 24 hours, so refresh at least daily during this pilot. The hook also rechecks profile status/destinations against AWS every 60 seconds and denies unverifiable requests. Enforce regional restrictions in IAM/SCPs too; cached application checks are not a residency boundary.
+
+Choose **6 — Stop gateway** to stop containers while retaining usage data. `doctor` checks local commands without model calls; AWS CLI/Git are optional there. Other examples (on Windows replace `sh setup.sh` with `.\Setup.cmd`):
+
+```sh
+sh setup.sh init --aws-auth env
+sh setup.sh init --aws-auth profile --aws-profile work
+sh setup.sh discover --aws-auth env
+sh setup.sh discover --aws-profile work
+sh setup.sh models --project payments
+sh setup.sh portal --port 8081
+sh setup.sh down
+```
 
 ## Existing application example
-
-Use a **project** key and one of its aliases. Keep the existing Anthropic SDK call style:
 
 ```python
 import os
@@ -94,42 +197,41 @@ response = client.messages.create(
 )
 ```
 
-Native boto3/Bedrock SDK compatibility is **not included** in this first version. Those integrations need a separately tested Bedrock entry point/adapter. This version concentrates on Claude Code and the Anthropic Messages interface.
+## Proof-of-concept limits
 
-## Limits of this proof of concept
+- Real model access, Docker credential handling and Claude Code tool loops need a workplace trial. The synthetic demo is not evidence of regional model availability. Profiles requiring cross-region inference are excluded even if that leaves no Claude choice.
+- Input-token limits are tokenizer estimates over serialized prompts, system instructions and tools. Byte/output caps are deterministic; Bedrock enforces actual model context. This POC accepts text/tool calls and rejects image/document/audio/video payloads.
+- API translation does not guarantee coding quality or Claude feature parity. Non-Claude Converse routes allow unsupported optional parameters to be dropped. Thinking, caching, search, auto-mode and beta features need model-specific testing.
+- Gateway budgets require PostgreSQL and token/pricing accounting. Unknown pricing is blocked; profiles carry `base_model` for lookup. Budgets/reservations are not an exact AWS billing ceiling: reconcile prices, caching, interruptions and in-flight calls against AWS usage. The master key is for administration and the hook rejects it for inference.
+- Policy editing is file-based. There is no custom browser editor, automatic profile reconciliation, SSO administration or deployable AWS infrastructure stack yet. Revoke obsolete project keys before removing projects; catalogue removal blocks calls after restart but does not delete database credentials.
 
-- **Model support needs a workplace trial.** The demo uses invented profile ARNs and example model IDs. It is not a London availability list. Models requiring cross-region profiles are excluded even if that means no Claude option is available. Nemotron's tool use and Claude Code behaviour must be tested on the selected model/version.
-- **Context is estimated.** The preflight tokenizer operates on the serialized prompt, system instructions and tool definitions. It is not the provider's exact token count. The byte cap and output parameter cap are deterministic; the model's actual context window is still enforced by Bedrock. The POC accepts text and tool calls, and rejects image/document/audio/video payloads.
-- **Non-Claude feature differences remain.** Converse routes permit LiteLLM to drop unsupported optional provider parameters. Claude-only thinking, caching, search, auto-mode and beta features are not promised for Nemotron. The launcher sets the output cap and routes model tiers through the selected gateway alias. Claude settings in user/project/managed files can override environment values; use `/status` and gateway logs to confirm the route.
-- **Budgets are gateway accounting.** PostgreSQL is required. Unknown pricing is blocked; application profile routes carry `base_model` for pricing and capability lookup. Reservation and fail-closed enforcement are enabled through LiteLLM, but spend estimates, token pricing, cache accounting and in-flight calls can differ from the AWS bill. Reconcile the pilot against AWS profile usage. The master key is for administration, and this project's hook rejects it for inference.
-- **Local administration is file-based.** Use `projects.toml` for approvals and request caps, then rediscover/restart/provision. Use LiteLLM's UI for budgets and usage; a later provision applies the configured budget again. There is no custom web editor, SSO, automatic policy reconciler, or ready-to-deploy AWS stack in this POC.
+## Future shared AWS service
 
-## Moving to a persistent AWS service
+Run the same package, LiteLLM config and hook in ECS/Fargate in `eu-west-2`. Replace local PostgreSQL with RDS and workstation keys with a task IAM role. Store service secrets in Secrets Manager and provide an internal TLS/authentication entry point.
 
-The same generated LiteLLM config and hook can run in an ECS/Fargate container in **eu-west-2**. Replace the local database with RDS PostgreSQL, use a task IAM role instead of mounted workstation credentials, keep secrets in Secrets Manager, and put the gateway behind your internal TLS/authentication entry point. Mount the package, hook and validated catalogue into that image.
+For a persistent team service, add per-developer keys inside project teams, an authenticated selector, scheduled profile reconciliation/config rollout, shared Redis before multiple replicas, and AWS usage reconciliation. Review LiteLLM licensing for desired SSO/advanced admin features.
 
-For a team service, add per-developer keys within the project teams, an authenticated project selector, scheduled profile reconciliation with controlled config rollout, shared Redis before scaling to multiple gateway replicas, and monitoring of budgets against AWS usage. Keep regional enforcement in IAM/SCPs and avoid default global/cross-region model aliases. Review LiteLLM licensing for the desired SSO and advanced administration features before choosing that rollout.
-
-## Local development and publishing your copy
+## Development and publishing your copy
 
 ```sh
 python -m pip install -e ".[test]"
 python -m pytest -q
-# Optional real LiteLLM hook/route checks:
+# Optional actual LiteLLM proxy integration checks:
 python -m pip install "litellm[proxy]==1.113.4"
 python -m pytest -q
+python scripts/package.py
 ```
 
-The repository includes GitHub Actions tests and an artifact build. Nothing in Setup connects to GitHub. Initialize Git in this folder, review the files, and push to a repository you create. `.env`, `state/`, local environments and backups are ignored. Keep your real `projects.toml` private too; it can contain account identifiers and profile ARNs. The download package excludes it.
+[VERIFICATION.md](VERIFICATION.md) records checks performed; [ACCEPTANCE.md](ACCEPTANCE.md) covers live workplace testing. Linux/Windows CI jobs are included; local Windows tests do not establish Linux runtime acceptance.
 
-Tests cover discovery pagination, single-region destinations, denied tag reads, explicit profile selection, exact approvals, stale catalogues, project isolation, context/output checks, provider override rejection, the web catalogue, key provisioning and actual LiteLLM hook/route integration when installed. Live AWS, Docker Compose and Claude Code acceptance steps are in [ACCEPTANCE.md](ACCEPTANCE.md).
+The ZIP packager uses a source allowlist. `.env`, `state/`, `.venv`, the real `projects.toml`, backups and caches are ignored by Git and excluded from the download. Keep account/profile-specific settings local. Commit the generic source and push to a repository you create. Setup does not connect to GitHub or publish anything.
 
 ## References
 
-- [LiteLLM Anthropic-compatible Messages endpoint](https://docs.litellm.ai/docs/anthropic_unified)
-- [Claude Code through LiteLLM with other models](https://docs.litellm.ai/docs/tutorials/claude_non_anthropic_models)
+- [LiteLLM Anthropic Messages endpoint](https://docs.litellm.ai/docs/anthropic_unified)
+- [Claude Code with other models through LiteLLM](https://docs.litellm.ai/docs/tutorials/claude_non_anthropic_models)
 - [LiteLLM request hooks](https://docs.litellm.ai/docs/proxy/call_hooks)
-- [LiteLLM virtual keys](https://docs.litellm.ai/docs/proxy/virtual_keys)
-- [LiteLLM budgets and database requirements](https://docs.litellm.ai/docs/proxy/fail_closed_budgets)
-- [AWS inference profiles and destination-region validation](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html)
-- [AWS application inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html)
+- [LiteLLM virtual keys and budgets](https://docs.litellm.ai/docs/proxy/fail_closed_budgets)
+- [Boto3 credential environment variables and files](https://docs.aws.amazon.com/boto3/latest/guide/credentials.html)
+- [Docker environment-variable passthrough](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)
+- [AWS inference profile destination-region validation](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html)

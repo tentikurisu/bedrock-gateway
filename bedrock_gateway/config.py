@@ -88,3 +88,11 @@ def read_env(path: Path) -> dict[str, str]:
         line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#") and "=" in line
     )
+
+
+def write_env(path: Path, values: dict[str, str]) -> None:
+    if any("\n" in value or "\r" in value for value in values.values()):
+        raise ConfigError("Environment settings must each fit on one line")
+    path.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        path.chmod(0o600)

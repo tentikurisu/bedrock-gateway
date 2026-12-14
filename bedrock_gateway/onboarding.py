@@ -9,17 +9,27 @@ from pathlib import Path
 
 import httpx
 
-from .config import atomic_json, read_config, read_env, read_json, write_config
+from .config import atomic_json, read_config, read_env, read_json, write_config, write_env
 
 
 def configure(root: Path):
     from .cli import initialize, print_report
     from .discovery import discover
     from .render import iam_policy, yaml_text
-    import boto3
+    from .aws_auth import create_session, resolve_auth
 
-    aws_profile = input("AWS credentials/SSO profile name [default]: ").strip() or "default"
-    initialize(root, aws_profile)
+    settings = read_env(root / ".env")
+    default_mode = settings.get("GATEWAY_AWS_AUTH", "auto")
+    aws_auth = input(f"AWS authentication: auto, env (terminal keys), profile (credentials file) [{default_mode}]: ").strip() or default_mode
+    if aws_auth not in {"auto", "env", "profile"}:
+        raise ValueError("Choose auto, env or profile")
+    using_environment = aws_auth == "env" or (aws_auth == "auto" and (os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_SECRET_ACCESS_KEY")))
+    aws_profile = None
+    if not using_environment:
+        default_profile = os.environ.get("AWS_PROFILE") or settings.get("GATEWAY_AWS_PROFILE") or settings.get("AWS_PROFILE") or "default"
+        aws_profile = input(f"AWS credentials file profile name [{default_profile}]: ").strip() or default_profile
+    initialize(root, aws_profile, aws_auth)
+    auth = resolve_auth(root, mode=aws_auth, profile=aws_profile)
     config_path = root / "projects.toml"
     config = read_config(config_path)
     project_id = input("Project ID (lowercase, e.g. payments): ").strip()
@@ -50,10 +60,10 @@ def configure(root: Path):
     # Keep the selected AWS profile consistent between host discovery and Docker.
     env_path = root / ".env"
     env = read_env(env_path)
-    env.update({"AWS_PROFILE": aws_profile, "GATEWAY_REGION": config["region"]})
-    env_path.write_text("\n".join(f"{key}={value}" for key, value in env.items()) + "\n", encoding="utf-8")
+    env["GATEWAY_REGION"] = config["region"]
+    write_env(env_path, env)
     print(f"Reading application profiles in {config['region']} (no model calls)…")
-    client = boto3.Session(profile_name=aws_profile, region_name=config["region"]).client("bedrock")
+    client = create_session(auth, config["region"]).client("bedrock")
     report = discover(config, client)
     print_report({**report, "projects": {project_id: report["projects"][project_id]}})
     candidates = sorted({
@@ -99,7 +109,10 @@ def menu(root: Path):
                 number = int(input("Project number: "))
                 if not 1 <= number <= len(names):
                     raise ValueError("Invalid project number")
+                code_folder = input("Code folder to open in Claude Code [current folder]: ").strip()
                 command = ["claude", "--project", names[number - 1]]
+                if code_folder:
+                    command.extend(["--cwd", code_folder])
             else:
                 command = {"1": ["demo"], "3": ["up"], "5": ["doctor"], "6": ["down"]}.get(choice)
             if not command:
