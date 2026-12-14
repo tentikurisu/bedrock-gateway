@@ -1,8 +1,8 @@
-# Bedrock Project Gateway
+# InferenceHub
 
 Use Claude Code and applications that already speak the Anthropic Messages API with approved AWS Bedrock models, including alternatives to Claude where their capabilities are suitable. Keep model selection, project attribution, budgets and request limits in one place.
 
-This project packages **LiteLLM** with project discovery, regional checks, a local project screen and a Claude Code launcher. LiteLLM handles API translation; this project handles onboarding and project policy. It starts as a local proof of concept, with a path towards a persistent shared AWS gateway.
+**InferenceHub** packages **LiteLLM** with project discovery, regional checks, a local project screen and a Claude Code launcher. LiteLLM handles API translation; InferenceHub handles onboarding and project policy. It starts as a local proof of concept, with a path towards a persistent shared AWS gateway.
 
 **Linux and Windows are supported by the source and setup scripts. AWS access keys can come from terminal environment variables or the AWS credentials file. SSO and a GitHub connection are not required for those methods.** The initial inference region is **London (`eu-west-2`)**. Live AWS/Docker/Claude Code acceptance still needs testing in your workplace environment.
 
@@ -134,12 +134,12 @@ Leave the screen running and use another terminal for Claude Code, or press Ctrl
 
 ```sh
 # Linux: absolute paths allow launching from another directory.
-sh /path/to/bedrock-project-gateway/setup.sh claude --project payments --cwd /path/to/your-code
+sh /path/to/inferencehub/setup.sh claude --project payments --cwd /path/to/your-code
 ```
 
 ```powershell
 # Windows PowerShell:
-& 'C:\Dev\bedrock-project-gateway\Setup.cmd' claude --project payments --cwd 'C:\Dev\your-code'
+& 'C:\Dev\inferencehub\Setup.cmd' claude --project payments --cwd 'C:\Dev\your-code'
 ```
 
 The launcher configures the gateway for that process and maps Claude's tiers/subagent default to the chosen alias. User/project/managed Claude settings can override environment values; verify `/status` and gateway logs. Try a short text task followed by a harmless tool-based task, then check the chosen profile's AWS usage.
@@ -179,6 +179,8 @@ sh setup.sh models --project payments
 sh setup.sh portal --port 8081
 sh setup.sh down
 ```
+
+After activating `.venv`, you can also use the `inferencehub` command. The Python module entry point remains `python -m bedrock_gateway`.
 
 ## Existing application example
 

@@ -1,1 +1,1 @@
-"""Bedrock project gateway. LLM protocol translation belongs to LiteLLM."""
+"""InferenceHub. LLM protocol translation belongs to LiteLLM."""

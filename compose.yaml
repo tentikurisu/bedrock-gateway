@@ -1,4 +1,4 @@
-name: bedrock-project-gateway
+name: inferencehub
 services:
   postgres:
     image: postgres:16-alpine

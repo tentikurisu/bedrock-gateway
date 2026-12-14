@@ -74,7 +74,7 @@ def print_report(report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Local, project-scoped Bedrock gateway for Claude Code")
+    parser = argparse.ArgumentParser(description="InferenceHub: a local, project-scoped Bedrock gateway for Claude Code")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory containing compose.yaml and projects.toml")
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="Create editable project settings and random local credentials")

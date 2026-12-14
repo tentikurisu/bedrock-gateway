@@ -93,7 +93,7 @@ def configure(root: Path):
 
 def menu(root: Path):
     while True:
-        print("\nBEDROCK PROJECT GATEWAY\n1  Try demo (no AWS required)\n2  Configure a project\n3  Start gateway + open project screen\n4  Launch Claude Code\n5  Check prerequisites\n6  Stop gateway (keep usage database)\nQ  Exit")
+        print("\nINFERENCEHUB\n1  Try demo (no AWS required)\n2  Configure a project\n3  Start gateway + open project screen\n4  Launch Claude Code\n5  Check prerequisites\n6  Stop gateway (keep usage database)\nQ  Exit")
         choice = input("Choose: ").strip().lower()
         if choice == "q":
             return

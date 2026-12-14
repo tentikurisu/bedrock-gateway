@@ -14,10 +14,10 @@ def package(root: Path, destination: Path):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(set(files)):
-            archive.write(path, Path("bedrock-project-gateway") / path.relative_to(root))
+            archive.write(path, Path("inferencehub") / path.relative_to(root))
     return destination
 
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
-    print(package(root, root / "dist" / "bedrock-project-gateway.zip"))
+    print(package(root, root / "dist" / "inferencehub.zip"))

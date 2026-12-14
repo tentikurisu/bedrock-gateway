@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse
 
 
 def create_app(report: dict, gateway_url="http://127.0.0.1:4000", transport=None):
-    app = FastAPI(title="Bedrock Project Gateway", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="InferenceHub", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
     async def security_headers(request, call_next):

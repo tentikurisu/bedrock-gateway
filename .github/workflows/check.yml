@@ -38,5 +38,5 @@ jobs:
       - run: python scripts/package.py
       - uses: actions/upload-artifact@v4
         with:
-          name: bedrock-project-gateway
+          name: inferencehub
           path: dist/*.zip
