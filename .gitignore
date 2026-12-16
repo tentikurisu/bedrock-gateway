@@ -9,5 +9,5 @@ __pycache__/
 projects.toml
 dist/
 PILOT.md
-AGENTS.ms
+AGENTS.md
 ACCEPTANCE.md
