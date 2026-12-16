@@ -19,3 +19,4 @@ max_estimated_input_tokens = 32000
 max_output_tokens = 4096
 max_input_bytes = 1000000
 rpm_limit = 20
+max_parallel_requests = 2

@@ -1,11 +1,11 @@
 """Build a source ZIP using an allowlist; never include generated local state."""
-from pathlib import Path
 import zipfile
+from pathlib import Path
 
 
 def package(root: Path, destination: Path):
     include = [
-        "README.md", "ACCEPTANCE.md", "VERIFICATION.md", "pyproject.toml", ".gitignore", "projects.example.toml",
+        "README.md", "DEVELOPMENT.md", "AGENTS.md", "ACCEPTANCE.md", "PILOT.md", "VERIFICATION.md", "LICENSE", "pyproject.toml", ".gitignore", "projects.example.toml",
         "compose.yaml", "gateway_hook.py", "bootstrap.py", "Setup.cmd", "setup.sh",
     ]
     files = [root / name for name in include]

@@ -19,24 +19,58 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[test]"
       - run: python -m pytest -q
-  litellm-integration:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
+      - run: python -m pip install -e ".[test]"
+      - run: python -m ruff check .
+      - run: python -m mypy
+  litellm-integration:
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[test]" "litellm[proxy]==1.113.4"
       - run: python -m pytest -q
         env:
           LITELLM_LOCAL_MODEL_COST_MAP: 'true'
   package:
     runs-on: ubuntu-latest
-    needs: [tests, litellm-integration]
+    needs: [tests, lint, litellm-integration, container-smoke]
     steps:
       - uses: actions/checkout@v4
+      - run: python -m pip install -e ".[test]"
       - run: python scripts/package.py
       - uses: actions/upload-artifact@v4
         with:
           name: inferencehub
           path: dist/*.zip
+  container-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e .
+      - name: Prepare runtime files with restrictive host permissions
+        run: python scripts/container_smoke.py --prepare state
+      - name: Read runtime files as the pinned image's non-root user
+        run: >-
+          docker run --rm --entrypoint python
+          -e PYTHONPATH=/app -e LITELLM_LOCAL_MODEL_COST_MAP=true
+          -e GATEWAY_CATALOG=/app/state/catalog.json
+          -v "$PWD/state/runtime:/app/state:ro"
+          -v "$PWD/bedrock_gateway:/app/bedrock_gateway:ro"
+          -v "$PWD/gateway_hook.py:/app/gateway_hook.py:ro"
+          -v "$PWD/scripts/container_smoke.py:/app/container_smoke.py:ro"
+          ghcr.io/berriai/litellm:v1.113.4 /app/container_smoke.py

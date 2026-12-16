@@ -1,6 +1,5 @@
 import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -69,17 +68,53 @@ def test_env_compose_overlay_never_writes_secret_values(tmp_path):
     assert "AWS_PROFILE" not in runner
 
 
-def test_file_compose_mounts_are_read_only_and_terminal_credentials_are_removed(tmp_path):
+def test_file_profile_is_resolved_on_host_and_only_selected_keys_reach_docker(tmp_path):
     env = file_environment(tmp_path)
     auth = resolve_auth(tmp_path, profile="work", environ=env)
     overlay, runner = compose_auth(auth, environ={"AWS_ACCESS_KEY_ID": "unwanted-key", "AWS_SECRET_ACCESS_KEY": "unwanted-secret"})
     gateway = overlay["services"]["gateway"]
-    assert gateway["environment"]["AWS_PROFILE"] == "work"
-    assert gateway["environment"]["AWS_ACCESS_KEY_ID"] == ""
-    assert all(volume["read_only"] for volume in gateway["volumes"])
-    assert any(volume["target"] == "/aws/credentials" for volume in gateway["volumes"])
-    assert "AWS_ACCESS_KEY_ID" not in runner
+    assert "AWS_PROFILE" not in gateway["environment"]
+    assert gateway["environment"]["AWS_ACCESS_KEY_ID"] is None
+    assert "volumes" not in gateway
+    assert runner["AWS_ACCESS_KEY_ID"] == "file-test-key"
+    assert runner["AWS_SESSION_TOKEN"] == "file-test-token"
     assert "unwanted" not in json.dumps(overlay)
+
+
+def test_container_receives_only_the_selected_profile_not_the_whole_aws_home(tmp_path):
+    """The gateway must not be handed every other profile's keys."""
+    env = file_environment(tmp_path)
+    home = tmp_path / "aws"
+    (home / "another-profile").write_text("other_secret = value")
+    (home / "sso" / "cache").mkdir(parents=True)
+    (home / "sso" / "cache" / "token.json").write_text("{}")
+    auth = resolve_auth(tmp_path, profile="work", environ=env)
+    overlay, runner = compose_auth(auth, environ=env)
+    gateway = overlay["services"]["gateway"]
+    assert "volumes" not in gateway
+    assert runner["AWS_ACCESS_KEY_ID"] == "file-test-key"
+    assert "other_secret" not in json.dumps(overlay)
+
+
+def test_source_files_and_sso_cache_are_not_exposed_to_the_container(tmp_path):
+    env = file_environment(tmp_path)
+    home = tmp_path / "aws"
+    (home / "sso" / "cache").mkdir(parents=True)
+    auth = resolve_auth(tmp_path, profile="work", environ=env)
+    overlay, runner = compose_auth(auth, environ=env)
+    assert "volumes" not in overlay["services"]["gateway"]
+
+
+def test_owner_only_credentials_file_works_without_changing_its_permissions(tmp_path):
+    env = file_environment(tmp_path)
+    path = tmp_path / "aws" / "credentials"
+    path.chmod(0o600)
+    auth = resolve_auth(tmp_path, profile="work", environ=env)
+    overlay, runner = compose_auth(auth, environ=env)
+    assert runner["AWS_SECRET_ACCESS_KEY"] == "file-test-secret"
+    assert "volumes" not in overlay["services"]["gateway"]
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_missing_credentials_files_produce_actionable_error(tmp_path):
@@ -112,6 +147,8 @@ def test_docker_forwards_keys_only_through_process_environment(monkeypatch, tmp_
     monkeypatch.setattr("shutil.which", lambda command: "docker")
     calls = []
     def run(command, **kwargs):
+        if command[0] != "docker":
+            return SimpleNamespace(returncode=1, stdout="", stderr="not available in this mock")
         calls.append((command, kwargs))
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr("subprocess.run", run)
@@ -127,8 +164,8 @@ def test_docker_forwards_keys_only_through_process_environment(monkeypatch, tmp_
 
 
 def test_initialization_preserves_gateway_secrets_and_migrates_old_profile_setting(tmp_path):
+    from bedrock_gateway.config import read_env, write_config
     from bedrock_gateway.demo import demo_config
-    from bedrock_gateway.config import write_config, read_env
     write_config(tmp_path / "projects.toml", demo_config())
     (tmp_path / ".env").write_text("LITELLM_MASTER_KEY=sk-local-test\nAWS_PROFILE=work\n")
     initialize(tmp_path, aws_auth="auto")

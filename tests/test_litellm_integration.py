@@ -1,12 +1,12 @@
 """Runs against the pinned, real LiteLLM when installed. No AWS inference."""
 import asyncio
-from copy import deepcopy
 
 import pytest
 
 litellm = pytest.importorskip("litellm")
 
 from fastapi import HTTPException
+from litellm import CustomLLM
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.route_checks import RouteChecks
 
@@ -51,12 +51,14 @@ def test_real_litellm_route_allowlist_excludes_native_bypass_routes(route, allow
     assert RouteChecks.key_allowed_routes_grant(route, key) is allowed
 
 
-def test_real_proxy_messages_endpoint_executes_hook_and_returns_anthropic_shape(report, monkeypatch):
-    """Real ASGI route/router/hook; AWS/auth/database are deliberately mocked."""
+@pytest.fixture
+def proxy_client(report, monkeypatch):
+    """The real LiteLLM proxy, router and hook, with the backend and auth mocked."""
     import httpx
     from litellm import Router
     from litellm.proxy import proxy_server as proxy
     from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+
     from bedrock_gateway.render import render_litellm
 
     config = render_litellm(report)
@@ -74,8 +76,23 @@ def test_real_proxy_messages_endpoint_executes_hook_and_returns_anthropic_shape(
 
     previous = proxy.app.dependency_overrides.copy()
     proxy.app.dependency_overrides[user_api_key_auth] = auth
+
+    def client():
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://test")
+
+    yield client, config
+
+    proxy.app.dependency_overrides.clear()
+    proxy.app.dependency_overrides.update(previous)
+    router.reset()
+
+
+def test_real_proxy_messages_endpoint_executes_hook_and_returns_anthropic_shape(proxy_client):
+    """Real ASGI route/router/hook; AWS/auth/database are deliberately mocked."""
+    client_factory, config = proxy_client
+
     async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://test") as client:
+        async with client_factory() as client:
             for model in config["model_list"]:
                 payload = {"model": model["model_name"], "max_tokens": 128, "messages": [{"role": "user", "content": "Hello"}]}
                 response = await client.post("/v1/messages", json=payload)
@@ -85,9 +102,75 @@ def test_real_proxy_messages_endpoint_executes_hook_and_returns_anthropic_shape(
                 response = await client.post("/v1/messages", json={**payload, "max_tokens": 999999})
                 assert response.status_code == 400
                 assert "output limit" in response.text
+
+    asyncio.run(exercise())
+
+
+class _StreamingProvider(CustomLLM):
+    """A provider that streams, so the proxy's Anthropic SSE path is exercised."""
+
+    def completion(self, *args, **kwargs):
+        raise NotImplementedError
+
+    async def acompletion(self, *args, **kwargs):
+        raise NotImplementedError
+
+    @staticmethod
+    def _chunk(text: str) -> dict:
+        return {"text": text, "tool_use": None, "is_finished": False, "finish_reason": "", "usage": None, "index": 0}
+
+    def streaming(self, *args, **kwargs):
+        yield self._chunk("Gateway stream passed")
+
+    async def astreaming(self, *args, **kwargs):
+        yield self._chunk("Gateway stream passed")
+
+
+def test_proxy_streams_anthropic_sse_and_refuses_a_breach_before_streaming(report, monkeypatch):
+    """The real Anthropic SSE wire format, and the policy gate in front of it."""
+    import httpx
+    from litellm import Router, custom_provider_map
+    from litellm.proxy import proxy_server as proxy
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+
+    from bedrock_gateway.render import render_litellm
+
+    custom_provider_map.append({"provider": "gatewaystream", "custom_handler": _StreamingProvider()})
+    config = render_litellm(report)
+    for entry in config["model_list"]:
+        # Keep the alias and base model so the project policy still applies.
+        entry["litellm_params"]["model"] = "gatewaystream/probe"
+        entry["litellm_params"]["custom_llm_provider"] = "gatewaystream"
+    router = Router(model_list=config["model_list"], num_retries=0)
+    monkeypatch.setattr(proxy, "llm_router", router)
+    monkeypatch.setattr(proxy, "llm_model_list", config["model_list"])
+    monkeypatch.setattr(proxy, "general_settings", {})
+    hook = ProjectPolicyHook(report=report, bedrock_client=DemoBedrock(), counter=lambda **kwargs: 10)
+    monkeypatch.setattr(litellm, "callbacks", [hook])
+
+    async def auth():
+        return UserAPIKeyAuth(api_key="sk-project", team_id="bgw-example", metadata={"gateway_project": "example"}, models=[m["model_name"] for m in config["model_list"]])
+
+    previous = proxy.app.dependency_overrides.copy()
+    proxy.app.dependency_overrides[user_api_key_auth] = auth
+    model = config["model_list"][0]["model_name"]
     try:
+        async def exercise():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://test") as client:
+                payload = {"model": model, "max_tokens": 128, "stream": True, "messages": [{"role": "user", "content": "Hello"}]}
+                response = await client.post("/v1/messages", json=payload)
+                assert response.status_code == 200, response.text
+                assert response.headers.get("content-type", "").startswith("text/event-stream")
+                assert "event: message_start" in response.text
+                assert "Gateway stream passed" in response.text
+                denied = await client.post("/v1/messages", json={**payload, "max_tokens": 999999})
+                assert denied.status_code == 400, denied.text
+                assert "output limit" in denied.text
+                assert "message_start" not in denied.text
+
         asyncio.run(exercise())
     finally:
         proxy.app.dependency_overrides.clear()
         proxy.app.dependency_overrides.update(previous)
+        custom_provider_map[:] = [item for item in custom_provider_map if item.get("provider") != "gatewaystream"]
         router.reset()

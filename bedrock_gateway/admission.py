@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 
 class PolicyDenied(ValueError):
@@ -31,7 +31,7 @@ def check_catalog_fresh(report: dict, now: datetime | None = None) -> None:
     if report.get("mode") != "live":
         raise PolicyDenied("Demo catalogue cannot authorize real inference", 503)
     discovered = datetime.fromisoformat(report["discovered_at"])
-    current = now or datetime.now(timezone.utc)
+    current = now or datetime.now(UTC)
     if discovered.tzinfo is None or discovered > current + timedelta(minutes=5) or current - discovered > timedelta(hours=report.get("catalog_max_age_hours", 24)):
         raise PolicyDenied("Catalogue expired. Rediscover profiles and restart the gateway.", 503)
 
@@ -47,9 +47,14 @@ def check_request(report: dict, project_id: str | None, data: dict, token_counte
     for source in (data, raw if isinstance(raw, dict) else {}):
         if FORBIDDEN_OVERRIDES.intersection(source):
             raise PolicyDenied("Client provider/routing overrides are disabled", 403)
-    output = data.get("max_tokens")
-    if isinstance(output, bool) or not isinstance(output, int) or output <= 0:
-        raise PolicyDenied("A positive integer max_tokens is required")
+    if "max_tokens" in data:
+        output = data["max_tokens"]
+        if isinstance(output, bool) or not isinstance(output, int) or output <= 0:
+            raise PolicyDenied("A positive integer max_tokens is required")
+    else:
+        # The deployment's own default is the project limit, so an omitted
+        # value is bounded by the same number.
+        output = policy["max_output_tokens"]
     if output > policy["max_output_tokens"]:
         raise PolicyDenied(f"max_tokens exceeds this project's {policy['max_output_tokens']} output limit")
     prompt = {field: data[field] for field in PROMPT_FIELDS if field in data}

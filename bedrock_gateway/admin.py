@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import shutil
+import subprocess
 from pathlib import Path
 
 import httpx
 
 from .config import atomic_json, read_json
 
-
-CLIENT_ROUTES = ["/v1/messages", "/v1/messages/count_tokens", "/v1/models", "/models", "/key/info"]
+# The routes a project key may use. Claude Code and the Anthropic SDK use the
+# Messages shape; the claude_code_gateway variants are the same endpoints
+# under a prefix LiteLLM can enable, so they are allowed too.
+CLIENT_ROUTES = [
+    "/v1/messages", "/v1/messages/count_tokens", "/v1/models", "/models", "/key/info",
+    "/claude_code_gateway/v1/messages", "/claude_code_gateway/v1/messages/count_tokens", "/claude_code_gateway/v1/models",
+]
 
 
 def provision(report: dict, base_url: str, master_key: str, key_path: Path, client=None) -> dict:
@@ -42,7 +47,8 @@ def provision(report: dict, base_url: str, master_key: str, key_path: Path, clie
             key_settings = {
                 "models": aliases, "team_id": team["team_id"],
                 "max_budget": policy["budget_usd"], "budget_duration": policy["budget_duration"],
-                "rpm_limit": policy["rpm_limit"], "max_parallel_requests": 2,
+                "rpm_limit": policy["rpm_limit"],
+                "max_parallel_requests": policy.get("max_parallel_requests", 2),
                 "metadata": {"gateway_project": project_id}, "allowed_routes": CLIENT_ROUTES,
             }
             if project_id in saved:

@@ -13,11 +13,16 @@ def render_litellm(report: dict) -> dict:
             models.append({
                 "model_name": profile["alias"],
                 "litellm_params": {
+                    # The full application inference profile ARN, so Bedrock
+                    # attributes the call to the profile rather than the model.
                     "model": f"bedrock/{profile['transport']}/{profile['profile_arn']}",
                     "aws_region_name": report["region"],
                     "base_model": profile["base_model"],
                     "max_tokens": project["policy"]["max_output_tokens"],
-                    "drop_params": profile["transport"] != "invoke",
+                    # Converse accepts fewer optional parameters than the
+                    # Anthropic Messages API. Dropping the unsupported ones
+                    # keeps thinking and tool calls working for every model.
+                    "drop_params": True,
                 },
                 "model_info": {
                     "base_model": base, "mode": "chat",

@@ -1,14 +1,114 @@
 # Local verification — 14 December 2026
 
-Verified on Windows with Python 3.14 and the actual LiteLLM 1.113.4 Python proxy installed in an isolated workspace environment.
+Source version **0.1.2**, verified on Windows with Python 3.11.9 and the pinned LiteLLM 1.113.4 proxy installed
+in the project environment (`.venv`). No AWS request, no Docker container and no
+model call was made.
 
-- The updated full suite passed 63 checks. A subsequent focused authentication run passed 13 checks, including one added selection-retention check (64 distinct checks passed across those runs). Coverage includes discovery, regional checks, project isolation, request limits, provisioning, credential selection and the portal.
-- Real Boto3 credential resolution was checked with synthetic terminal keys and temporary named-profile files, including a stale `AWS_PROFILE`, temporary session token and custom file locations. Docker invocation was mocked to verify environment passthrough, read-only mounts and the absence of key values from generated YAML/command arguments. No AWS request was made.
-- The launcher was checked with an explicitly selected code folder, and the Linux setup script passed a POSIX-shell syntax check under Git Bash. Linux/Windows CI jobs are prepared; Linux runtime behaviour has not been executed on this Windows host.
-- A real LiteLLM ASGI `/v1/messages` route and Router were exercised using a mocked backend and authentication. The gateway returned the Anthropic response format and the project hook rejected an excessive output request before dispatch. This is a proxy integration check, not a live Bedrock, budget/database or streaming acceptance test.
-- The demo portal was opened and visually checked in a browser. It showed the approved profile catalogue, policy values and the excluded cross-region profile with its reason.
-- `doctor` correctly reported Git available and Docker, AWS CLI and Claude Code absent on this PC.
+## The suite
 
-The live Docker Compose deployment (including actual credential injection/mounts), database-backed budgets, workplace permissions, Bedrock inference, Claude Code tool loops and Linux operation remain to be verified using [ACCEPTANCE.md](ACCEPTANCE.md). No work-account credentials, live AWS calls or remote repository publishing were used.
+**97 passed, 1 skipped**, with 40 dependency warnings. The skipped check validates
+POSIX runtime permissions and is exercised by the Linux CI matrix. Tests run
+against the same LiteLLM release the configured container
+image runs, so the routing and policy behaviour is checked against the real
+library rather than a stand-in.
 
-The ZIP packager uses an explicit source-file allowlist and excludes `.env`, `state/`, the real `projects.toml`, `.git`, local environments and Python caches. The repository has no configured remote.
+- Discovery, regional destination checks, project isolation, request limits,
+  provisioning, credential selection, the project screen and the packager.
+- The real LiteLLM proxy: the Anthropic `/v1/messages` route, the virtual key
+  route allowlist, the administrator-key refusal and the hook's own denial path.
+- `tests/test_bedrock_routing.py` pins the contract with LiteLLM: an application
+  inference profile ARN is **refused** by the invoke route, and the converse route
+  sends the whole ARN to Bedrock with the configured region.
+- `tests/test_litellm_integration.py` proves the streaming path: the proxy emits
+  Anthropic SSE (`message_start`, `content_block_delta`) and a policy breach is
+  refused **before** any token is streamed.
+- `tests/test_preflight.py` proves every approved model can be tokenised and
+  priced, and that LiteLLM's own pricing gate would not refuse the alias.
+- `tests/test_boot_without_tomllib.py` checks hook import with `tomllib` blocked.
+  It does not establish support for Python older than the declared 3.11 minimum.
+- `tests/test_onboarding_policy.py` proves re-running the wizard cannot reset
+  limits or the profile selector that was set by hand.
+- `tests/test_package.py` proves the download carries no local state or secrets.
+- `tests/test_local_state.py` covers key migration/reuse, conflict refusal,
+  sanitized runtime copies, ACL rollback and preservation of existing settings
+  on write failure. The CLI startup test checks migration/runtime preparation
+  happens before Docker starts.
+- The duplicate-profile regression reverses AWS enumeration order and verifies
+  that all ambiguous routes stay excluded until exactly one ARN is selected.
+- Real Boto3 tests resolve synthetic terminal/file credentials, including an
+  owner-only file. Source files and SSO caches are no longer passed into Docker.
+
+Commands executed from the project with `.venv` selected:
+
+```text
+python -m pytest -q --disable-warnings  -> 97 passed, 1 skipped
+python -m ruff check .                 -> All checks passed
+python -m mypy                         -> Success, 16 source files
+git diff --check                       -> clean
+```
+
+`PYTHONDONTWRITEBYTECODE=1` and `LITELLM_LOCAL_MODEL_COST_MAP=true` were set;
+checker caches were directed to the task's scratch directory. Tests used only
+synthetic credentials. The two Windows ACL failures observed during review now
+pass, and rollback is also covered with an injected access failure.
+
+## What was found and fixed
+
+- **The invoke route could never have worked.** LiteLLM 1.113.4 cannot resolve a
+  provider from an application inference profile ARN, because the profile id names
+  no provider, and it refuses that route with a message pointing at the converse
+  route. Every approved profile now uses the converse route. The behaviour is
+  pinned by a test.
+- Existing `state/client-keys.json` records migrate to the private `keys/` store
+  before startup/provisioning/launch, and are reused. Conflicting stores stop the
+  operation rather than silently choosing/regenerating credentials.
+- Only `state/runtime/` is mounted. Its sanitized catalogue/config use explicit
+  POSIX read permissions for the non-root gateway; host state stays private.
+- File-profile authentication resolves on the host and supplies only the selected
+  credential snapshot through Docker's environment. No AWS file/cache mounts or
+  credential permission-widening advice remains.
+- Same-model profile ambiguity is refused, independent of API enumeration order.
+- Re-running the project wizard no longer resets limits, and no longer switches an
+  explicitly ARN-pinned project to tag selection without being asked.
+- `max_parallel_requests` is now a project setting instead of a constant.
+- The project screen and the menu gained the daily refresh and the preflight step
+  that the workflow already required.
+- Private writes are atomic. Windows uses the executing SID with ACL backup,
+  verification and recovery; failed hardening restores prior permissions or
+  stops without replacing the existing settings. POSIX private files stay `0600`.
+- The budget acceptance procedure now checks refusal below already recorded spend
+  and requires restoration. Project-policy edits require rediscovery before up.
+- DEVELOPMENT.md and AGENTS.md provide living architecture/roadmap guidance and
+  are included in the ZIP. The audit import-order lint error was corrected.
+
+## The container image, checked without Docker
+
+The earlier manifest inspection recorded these properties for
+`ghcr.io/berriai/litellm:v1.113.4` (not re-inspected or executed in this repair pass):
+
+- **Python 3.13**, so `tomllib` and `datetime.UTC` are both available.
+- **Runs as uid 65532:65532**, and the entrypoint is `/app/docker-entrypoint.sh`.
+- **`HOME=/app`**, not `/root`.
+
+The implementation now avoids AWS file/cache mounts entirely. The independent
+non-root runtime-read issue is addressed by the sanitized runtime directory.
+The new `container-smoke` CI job prepares that directory under a restrictive
+umask, runs the pinned image as its default UID and checks hook import plus
+catalogue/config readability. This job is configured but has not run locally:
+Docker is unavailable on this PC. Observe its result after pushing.
+
+## Still to be verified in the workplace environment
+
+The live Docker Compose deployment, real credential injection, database-backed
+budgets, workplace IAM permissions, Bedrock inference, the Claude Code tool loop
+and Linux operation. [ACCEPTANCE.md](ACCEPTANCE.md) is the short go/no-go for
+this; [PILOT.md](PILOT.md) is the wider pilot. None of it has been performed
+against a real account.
+
+## Static checks
+
+`ruff check .` and `mypy` pass. The CI workflow runs the suite on Linux and
+Windows against Python 3.11 and 3.12, repeats the suite with the pinned LiteLLM
+installed on both versions, runs the linter/type checker and gates packaging on
+the Linux non-root container smoke check. Configuring these jobs is not evidence
+that this revision has already passed remote CI.

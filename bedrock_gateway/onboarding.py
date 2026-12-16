@@ -9,14 +9,69 @@ from pathlib import Path
 
 import httpx
 
-from .config import atomic_json, read_config, read_env, read_json, write_config, write_env
+from .config import atomic_json, atomic_text, read_config, read_env, read_json, write_config, write_env
+from .local_state import client_keys_path
+
+DEFAULTS = {
+    "budget_duration": "30d", "max_input_bytes": 1000000,
+    "rpm_limit": 20, "max_parallel_requests": 2, "approved_model_ids": [],
+}
+
+
+def ask(prompt: str, current, cast=None):
+    """Ask for a value. A blank answer keeps the current one."""
+    answer = input(f"{prompt} [{current}]: ").strip()
+    if not answer:
+        return current
+    try:
+        return cast(answer) if cast else answer
+    except ValueError as error:
+        raise ValueError(f"{prompt} must be a number") from error
+
+
+def ask_selector(old: dict, project_id: str) -> dict:
+    """Ask how the project selects profiles, keeping the current selection.
+
+    Switching a project between exact ARNs and a tag selector changes which
+    profiles are eligible, so the current mode is the default and has to be
+    chosen deliberately.
+    """
+    if old.get("profile_arns"):
+        mode = input("Select profiles by arns (keep) or tag (switch) [arns]: ").strip() or "arns"
+    else:
+        mode = input("Select profiles by tag (keep) or arns (switch) [tag]: ").strip() or "tag"
+    if mode not in {"arns", "tag"}:
+        raise ValueError("Choose arns or tag")
+    if mode == "arns":
+        current = list(old.get("profile_arns", []))
+        answer = input(f"Approved application profile ARNs, comma separated (blank keeps {len(current)}): ").strip()
+        arns = [item.strip() for item in answer.split(",") if item.strip()] if answer else current
+        return {"profile_arns": arns}
+    tag_key = ask("Project tag key", old.get("tag_key", "Project"))
+    tag_value = ask("Project tag value", old.get("tag_value", project_id))
+    return {"profile_arns": [], "tag_key": tag_key, "tag_value": tag_value}
+
+
+def apply_project_policy(config: dict, project_id: str, answers: dict) -> dict:
+    """Apply one project's policy to a configuration.
+
+    Only the supplied fields change. Limits and the profile selector that the
+    wizard does not ask about keep the value they already had.
+    """
+    projects = {name: dict(policy) for name, policy in config["projects"].items()}
+    current = dict(projects.get(project_id, {}))
+    if not current:
+        current.update(DEFAULTS)
+    current.update({key: value for key, value in answers.items() if value is not None})
+    projects[project_id] = current
+    return {**config, "projects": projects}
 
 
 def configure(root: Path):
+    from .aws_auth import create_session, resolve_auth
     from .cli import initialize, print_report
     from .discovery import discover
     from .render import iam_policy, yaml_text
-    from .aws_auth import create_session, resolve_auth
 
     settings = read_env(root / ".env")
     default_mode = settings.get("GATEWAY_AWS_AUTH", "auto")
@@ -33,28 +88,21 @@ def configure(root: Path):
     config_path = root / "projects.toml"
     config = read_config(config_path)
     project_id = input("Project ID (lowercase, e.g. payments): ").strip()
-    display_name = input(f"Display name [{project_id}]: ").strip() or project_id
-    explicit = input("Approved application profile ARNs, comma separated (blank = select by tag): ").strip()
-    if explicit:
-        selector = {"profile_arns": [item.strip() for item in explicit.split(",") if item.strip()]}
-    else:
-        selector = {
-            "profile_arns": [], "tag_key": input("Project tag key [Project]: ").strip() or "Project",
-            "tag_value": input(f"Project tag value [{project_id}]: ").strip() or project_id,
-        }
-    budget = float(input("Project budget in USD per 30 days [10]: ").strip() or "10")
-    output_limit = int(input("Maximum output tokens per request [4096]: ").strip() or "4096")
-    input_limit = int(input("Estimated input token cap per request [32000]: ").strip() or "32000")
     old = config["projects"].get(project_id, {})
+    if old:
+        print(f"Updating {project_id}. Press Enter to keep the current value.")
+    display_name = ask("Display name", old.get("display_name", project_id))
+    selector = ask_selector(old, project_id)
+    budget = ask("Project budget in USD per 30 days", old.get("budget_usd", 10.0), float)
+    output_limit = ask("Maximum output tokens per request", old.get("max_output_tokens", 4096), int)
+    input_limit = ask("Estimated input token cap per request", old.get("max_estimated_input_tokens", 32000), int)
     if set(config["projects"]) == {"example"} and not config["projects"]["example"].get("approved_model_ids"):
         config["projects"].pop("example")
-    config["projects"][project_id] = {
+    config = apply_project_policy(config, project_id, {
         "display_name": display_name, **selector,
-        "approved_model_ids": old.get("approved_model_ids", []),
-        "budget_usd": budget, "budget_duration": "30d",
-        "max_estimated_input_tokens": input_limit, "max_output_tokens": output_limit,
-        "max_input_bytes": 1000000, "rpm_limit": 20,
-    }
+        "budget_usd": budget, "max_estimated_input_tokens": input_limit,
+        "max_output_tokens": output_limit,
+    })
     shutil.copyfile(config_path, root / "projects.toml.bak")
     write_config(config_path, config)
     # Keep the selected AWS profile consistent between host discovery and Docker.
@@ -85,7 +133,7 @@ def configure(root: Path):
     report = discover(config, client)
     state = root / "state"
     atomic_json(state / "catalog.json", report)
-    (state / "litellm.yaml").write_text(yaml_text(report), encoding="utf-8")
+    atomic_text(state / "litellm.yaml", yaml_text(report))
     atomic_json(state / "iam-policy.json", iam_policy(report))
     print_report(report)
     print("\nConfigured. Choose Start gateway from the menu, or run: python -m bedrock_gateway up")
@@ -93,16 +141,17 @@ def configure(root: Path):
 
 def menu(root: Path):
     while True:
-        print("\nINFERENCEHUB\n1  Try demo (no AWS required)\n2  Configure a project\n3  Start gateway + open project screen\n4  Launch Claude Code\n5  Check prerequisites\n6  Stop gateway (keep usage database)\nQ  Exit")
+        print("\nINFERENCEHUB\n1  Try demo (no AWS required)\n2  Configure a project\n3  Start gateway + open project screen\n4  Launch Claude Code\n5  Check prerequisites\n6  Stop gateway (keep usage database)\n7  Refresh profiles from AWS\n8  Check approved models before starting\nQ  Exit")
         choice = input("Choose: ").strip().lower()
         if choice == "q":
             return
+        command: list[str] | None = None
         try:
             if choice == "2":
                 configure(root)
                 continue
             if choice == "4":
-                projects = read_json(root / "state" / "client-keys.json")
+                projects = read_json(client_keys_path(root))
                 names = list(projects)
                 for number, name in enumerate(names, 1):
                     print(f"{number}. {name}")
@@ -114,10 +163,12 @@ def menu(root: Path):
                 if code_folder:
                     command.extend(["--cwd", code_folder])
             else:
-                command = {"1": ["demo"], "3": ["up"], "5": ["doctor"], "6": ["down"]}.get(choice)
+                command = {"1": ["demo"], "3": ["up"], "5": ["doctor"], "6": ["down"], "7": ["discover"], "8": ["preflight"]}.get(choice)
             if not command:
                 continue
             result = subprocess.run([sys.executable, "-m", "bedrock_gateway", "--root", str(root), *command], check=False)
+            if choice == "7" and result.returncode == 0:
+                print("Profiles refreshed. Restart the gateway to use them: choose 3.")
             if choice == "3" and result.returncode == 0:
                 url = read_config(root / "projects.toml").get("gateway_url", "http://127.0.0.1:4000")
                 ready = False
@@ -134,7 +185,7 @@ def menu(root: Path):
                     raise ValueError("Gateway did not become ready. Check: docker compose logs gateway")
                 result = subprocess.run([sys.executable, "-m", "bedrock_gateway", "--root", str(root), "provision"], check=False)
                 if result.returncode == 0:
-                    print("Project key is in state/client-keys.json. Paste only your project's key into the screen.")
+                    print("Project key is in keys/client-keys.json. Paste only your project's key into the screen.")
                     subprocess.run([sys.executable, "-m", "bedrock_gateway", "--root", str(root), "portal"], check=False)
         except KeyboardInterrupt:
             print("\nReturned to the menu.")

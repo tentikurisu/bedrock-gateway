@@ -7,7 +7,6 @@ from pathlib import Path
 
 from .config import read_env, write_env
 
-
 KEY_VARIABLES = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN")
 
 
@@ -79,31 +78,29 @@ def create_session(auth: AwsAuth, region: str):
     return boto3.Session(botocore_session=core, region_name=region)
 
 
-def compose_auth(auth: AwsAuth, *, environ=None) -> tuple[dict, dict]:
+def compose_auth(auth: AwsAuth, *, region: str = "eu-west-2", environ=None) -> tuple[dict, dict]:
     """Return a secret-free Compose overlay and the private subprocess environment."""
     runner_env = dict(os.environ if environ is None else environ)
     for variable in (*KEY_VARIABLES, "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
         runner_env.pop(variable, None)
-    if auth.mode == "env":
-        runner_env.update({"AWS_ACCESS_KEY_ID": auth.access_key, "AWS_SECRET_ACCESS_KEY": auth.secret_key})
-        if auth.session_token:
-            runner_env["AWS_SESSION_TOKEN"] = auth.session_token
-        # null means Compose reads these values from the invoking environment.
-        # Credential values never enter the generated YAML or command line.
-        environment = {"AWS_ACCESS_KEY_ID": None, "AWS_SECRET_ACCESS_KEY": None, "AWS_SESSION_TOKEN": None}
-        return {"services": {"gateway": {"environment": environment}}}, runner_env
-    if not auth.credentials_file.is_file() and not auth.config_file.is_file():
-        raise ValueError("No AWS credentials/config file found. Configure a file profile or export terminal access keys.")
-    volumes = []
-    environment = {"AWS_PROFILE": auth.profile, "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": ""}
-    # Preserve the standard SSO cache for existing file-based SSO profiles too.
-    if auth.aws_home.is_dir():
-        volumes.append({"type": "bind", "source": auth.aws_home.as_posix(), "target": "/root/.aws", "read_only": True, "bind": {"create_host_path": False}})
-    for path, variable, target in (
-        (auth.credentials_file, "AWS_SHARED_CREDENTIALS_FILE", "/aws/credentials"),
-        (auth.config_file, "AWS_CONFIG_FILE", "/aws/config"),
-    ):
-        environment[variable] = target
-        if path.is_file():
-            volumes.append({"type": "bind", "source": path.as_posix(), "target": target, "read_only": True, "bind": {"create_host_path": False}})
-    return {"services": {"gateway": {"environment": environment, "volumes": volumes}}}, runner_env
+    access, secret, token = auth.access_key, auth.secret_key, auth.session_token
+    if auth.mode == "profile":
+        if auth.credentials_file is None or auth.config_file is None:
+            raise ValueError("The selected file profile has no credentials or config path")
+        if not auth.credentials_file.is_file() and not auth.config_file.is_file():
+            raise ValueError("No AWS credentials/config file found. Configure a file profile or export terminal access keys.")
+        # Resolve with the host user's permissions. Only this profile's resolved
+        # credentials cross into Docker; source files and SSO caches stay local.
+        credentials = create_session(auth, region).get_credentials()
+        if credentials is None:
+            raise ValueError("The selected AWS profile did not resolve any credentials")
+        frozen = credentials.get_frozen_credentials()
+        access, secret, token = frozen.access_key, frozen.secret_key, frozen.token
+    if not access or not secret:
+        raise ValueError("The selected AWS identity did not resolve a complete access-key pair")
+    runner_env.update({"AWS_ACCESS_KEY_ID": access, "AWS_SECRET_ACCESS_KEY": secret})
+    # An empty token prevents a stale value in a Compose .env file from filling
+    # an absent terminal/session token during interpolation.
+    runner_env["AWS_SESSION_TOKEN"] = token or ""
+    environment = {"AWS_ACCESS_KEY_ID": None, "AWS_SECRET_ACCESS_KEY": None, "AWS_SESSION_TOKEN": None}
+    return {"services": {"gateway": {"environment": environment}}}, runner_env

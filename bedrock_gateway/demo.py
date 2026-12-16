@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from .discovery import discover
 
-
 CLAUDE = "anthropic.claude-3-5-haiku-20241022-v1:0"
 NEMOTRON = "nvidia.nemotron-nano-9b-v2"
 

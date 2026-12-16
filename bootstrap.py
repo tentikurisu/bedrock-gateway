@@ -9,7 +9,9 @@ from pathlib import Path
 
 
 def main():
-    if sys.version_info < (3, 11):
+    # The check stays even though the package declares 3.11 as its minimum:
+    # it turns an old interpreter into a clear message.
+    if sys.version_info < (3, 11):  # noqa: UP036
         raise SystemExit("Install Python 3.11 or newer, then run Setup again.")
     root = Path(__file__).resolve().parent
     environment = root / ".venv"

@@ -4,6 +4,11 @@ Use Claude Code and applications that already speak the Anthropic Messages API w
 
 **InferenceHub** packages **LiteLLM** with project discovery, regional checks, a local project screen and a Claude Code launcher. LiteLLM handles API translation; InferenceHub handles onboarding and project policy. It starts as a local proof of concept, with a path towards a persistent shared AWS gateway.
 
+For architecture, current implementation status, development instructions and
+future priorities, read the living [DEVELOPMENT.md](DEVELOPMENT.md). Agent work
+starts with [AGENTS.md](AGENTS.md). Actual check results are in
+[VERIFICATION.md](VERIFICATION.md).
+
 **Linux and Windows are supported by the source and setup scripts. AWS access keys can come from terminal environment variables or the AWS credentials file. SSO and a GitHub connection are not required for those methods.** The initial inference region is **London (`eu-west-2`)**. Live AWS/Docker/Claude Code acceptance still needs testing in your workplace environment.
 
 ## How it works
@@ -92,9 +97,15 @@ aws_secret_access_key = YOUR_SECRET_ACCESS_KEY
 aws_session_token = YOUR_SESSION_TOKEN
 ```
 
-Choose `profile` in the wizard and enter `work`. If the file uses `[default]`, enter `default`. A separate AWS config file is not needed for a simple access-key profile. Existing file-based SSO profiles remain usable where cached credentials work in Docker, but are not required.
+Choose `profile` in the wizard and enter `work`. If the file uses `[default]`, enter `default`. A separate AWS config file is not needed for a simple access-key profile. More advanced SSO/role profiles depend on your normal host-side SDK login and still need workplace acceptance testing; they are not required for access-key file authentication.
 
-Selected files mount read-only into the gateway. Custom locations work through `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`. The standard `.aws` directory also mounts read-only when present, preserving existing SSO cache access. Recreate the gateway after rotating file credentials too.
+The host resolves only the selected profile with Boto3 and supplies a credential
+snapshot to Docker through its environment. Source files and SSO caches stay on
+the host, so owner-only credentials files work without widening their permissions.
+Custom locations work through `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
+Refresh/rotate credentials on the host and recreate the gateway afterwards; the
+container does not automatically renew this snapshot. Docker administrators can
+inspect its environment, so treat Docker access as access to those credentials.
 
 **Selection rules:** `auto` uses a complete terminal key pair first, otherwise a file profile. A partial terminal pair produces an error. `env` requires terminal keys. `profile` selects the saved file profile even if terminal access keys or a different `AWS_PROFILE` exist. An explicit `--aws-profile work` also selects file authentication; explicit discovery selections are saved for the next gateway start. Only the chosen mode/profile name is stored as `GATEWAY_AWS_AUTH` / `GATEWAY_AWS_PROFILE` in the local `.env`.
 
@@ -116,7 +127,14 @@ Choose **2 — Configure a project** and provide:
 
 For the first trial, explicit ARNs are useful if the project's tag convention is unknown. With a blank ARN list, the wizard asks for a tag key/value. Explicit ARNs take precedence over tags. The tool reads existing profiles; it does not create profiles or change IAM.
 
+Running the wizard again on an existing project keeps everything you did not change: press Enter to keep a value, and the way the project selects profiles stays as it was until you deliberately switch it. Limits the wizard does not ask about — the byte cap, the rate limit and the parallel request cap — are only ever changed by editing `projects.toml`.
+
 Discovery checks actual `GetInferenceProfile.models[].modelArn` destinations. A London source ARN alone does not prove London-only inference. Cross-region, inactive, unverifiable and unapproved profiles are excluded. The wizard asks which exact backing foundation model IDs you approve; an empty allowlist authorizes no models. Discovery does not prove permission to invoke a model.
+
+If several eligible profiles serve the same approved model, discovery excludes
+all of those matches as ambiguous. Narrow the project selector to exactly one
+application profile ARN for that model. The alias remains stable when you
+deliberately switch profiles; API result order never selects a billing profile.
 
 Your identity needs `bedrock:ListInferenceProfiles`, `bedrock:GetInferenceProfile`, and, for tag selection, `bedrock:ListTagsForResource`. Invocation needs `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on approved profiles and their backing models. `state/iam-policy.json` is a runtime-role starting point; discovery may need broader read permissions. Apply IAM changes through your existing administration process.
 
@@ -128,7 +146,13 @@ Choose **3 — Start gateway + open project screen**. It starts LiteLLM/PostgreS
 - LiteLLM endpoint: <http://127.0.0.1:4000>
 - Administrator console: <http://127.0.0.1:4000/ui>
 
-Copy your project's `key` from `state/client-keys.json` into the project screen. It lists only permitted profiles and holds that key in page memory without persisting it. The administrator username is `admin`; the generated password is in `.env`.
+Copy your project's `key` from `keys/client-keys.json` into the project screen. It lists only permitted profiles and holds that key in page memory without persisting it. The administrator username is `admin`; the generated password is in `.env`.
+
+On upgrade, legacy `state/client-keys.json` is migrated before startup,
+provisioning or launch. Existing credentials are retained; conflicting files stop
+the operation for explicit resolution. Only the sanitized `state/runtime/`
+catalogue/configuration is mounted into the gateway. Private keys and host-only
+state remain outside that mount.
 
 Leave the screen running and use another terminal for Claude Code, or press Ctrl+C to return to the menu while Docker continues running. Choose **4 — Launch Claude Code**, select the project, enter your code folder and choose a model. Direct launch is also supported:
 
@@ -168,13 +192,16 @@ sh setup.sh provision
 
 `up` recreates the gateway to load changes/renewed credentials and retains the database. Allow startup to finish before `provision`. The catalogue expires after 24 hours, so refresh at least daily during this pilot. The hook also rechecks profile status/destinations against AWS every 60 seconds and denies unverifiable requests. Enforce regional restrictions in IAM/SCPs too; cached application checks are not a residency boundary.
 
-Choose **6 — Stop gateway** to stop containers while retaining usage data. `doctor` checks local commands without model calls; AWS CLI/Git are optional there. Other examples (on Windows replace `sh setup.sh` with `.\Setup.cmd`):
+Run `preflight` before starting the gateway. It checks that LiteLLM can tokenise, price and route every approved model; a model that fails would otherwise be refused at the first request with an unexplained error. It needs LiteLLM, which the host tool does not install, so run it either with `python -m pip install "litellm[proxy]==1.113.4"` or inside the running gateway with `docker compose exec gateway python -m bedrock_gateway.preflight --catalog /app/state/catalog.json`.
+
+Choose **6 — Stop gateway** to stop containers while retaining usage data. **7 — Refresh profiles** re-reads AWS and **8 — Check approved models** runs the preflight. `doctor` checks local commands without model calls; AWS CLI/Git are optional there. Other examples (on Windows replace `sh setup.sh` with `.\Setup.cmd`):
 
 ```sh
 sh setup.sh init --aws-auth env
 sh setup.sh init --aws-auth profile --aws-profile work
 sh setup.sh discover --aws-auth env
 sh setup.sh discover --aws-profile work
+sh setup.sh preflight
 sh setup.sh models --project payments
 sh setup.sh portal --port 8081
 sh setup.sh down
@@ -203,7 +230,7 @@ response = client.messages.create(
 
 - Real model access, Docker credential handling and Claude Code tool loops need a workplace trial. The synthetic demo is not evidence of regional model availability. Profiles requiring cross-region inference are excluded even if that leaves no Claude choice.
 - Input-token limits are tokenizer estimates over serialized prompts, system instructions and tools. Byte/output caps are deterministic; Bedrock enforces actual model context. This POC accepts text/tool calls and rejects image/document/audio/video payloads.
-- API translation does not guarantee coding quality or Claude feature parity. Non-Claude Converse routes allow unsupported optional parameters to be dropped. Thinking, caching, search, auto-mode and beta features need model-specific testing.
+- API translation does not guarantee coding quality or Claude feature parity. Every approved profile is reached through the Bedrock **Converse** route, because an application inference profile ARN names no provider and LiteLLM refuses the invoke route for it. Converse accepts fewer optional parameters than the Anthropic Messages API, so unsupported ones are dropped; thinking and tool calls are kept. Thinking, caching, search, auto-mode and beta features need model-specific testing.
 - Gateway budgets require PostgreSQL and token/pricing accounting. Unknown pricing is blocked; profiles carry `base_model` for lookup. Budgets/reservations are not an exact AWS billing ceiling: reconcile prices, caching, interruptions and in-flight calls against AWS usage. The master key is for administration and the hook rejects it for inference.
 - Policy editing is file-based. There is no custom browser editor, automatic profile reconciliation, SSO administration or deployable AWS infrastructure stack yet. Revoke obsolete project keys before removing projects; catalogue removal blocks calls after restart but does not delete database credentials.
 
@@ -226,7 +253,7 @@ python scripts/package.py
 
 [VERIFICATION.md](VERIFICATION.md) records checks performed; [ACCEPTANCE.md](ACCEPTANCE.md) covers live workplace testing. Linux/Windows CI jobs are included; local Windows tests do not establish Linux runtime acceptance.
 
-The ZIP packager uses a source allowlist. `.env`, `state/`, `.venv`, the real `projects.toml`, backups and caches are ignored by Git and excluded from the download. Keep account/profile-specific settings local. Commit the generic source and push to a repository you create. Setup does not connect to GitHub or publish anything.
+The ZIP packager uses a source allowlist. `.env`, `state/`, `keys/`, `.venv`, the real `projects.toml`, backups and caches are ignored by Git and excluded from the download. Keep account/profile-specific settings local. Commit the generic source and push to a repository you create. Setup does not connect to GitHub or publish anything.
 
 ## References
 

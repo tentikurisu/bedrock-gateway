@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 def parse_arn(value: str) -> tuple[str, str, str, str]:
@@ -40,9 +40,15 @@ def verify_regional_profile(detail: dict, region: str) -> tuple[str, list[str]]:
     return model_ids.pop(), sorted(set(model_arns))
 
 
-def alias_for(project: str, detail: dict) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", detail["inferenceProfileName"].lower()).strip("-")[:42] or "profile"
-    suffix = hashlib.sha256(detail["inferenceProfileArn"].encode()).hexdigest()[:10]
+def alias_for(project: str, base_model: str) -> str:
+    """A stable alias for one model within a project.
+
+    It is derived from the model rather than from the profile, so pointing a
+    project at a different application inference profile that serves the same
+    model keeps the alias, and every client pinned to it keeps working.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", base_model.lower()).strip("-")[:42] or "model"
+    suffix = hashlib.sha256(f"{project}--{base_model}".encode()).hexdigest()[:10]
     return f"{project}--{slug}--{suffix}"
 
 
@@ -59,7 +65,7 @@ def discover(config: dict, client, *, mode: str = "live") -> dict:
             break
     report = {
         "schema_version": 1, "mode": mode, "region": config["region"],
-        "discovered_at": datetime.now(timezone.utc).isoformat(),
+        "discovered_at": datetime.now(UTC).isoformat(),
         "profile_recheck_seconds": config.get("profile_recheck_seconds", 60),
         "catalog_max_age_hours": config.get("catalog_max_age_hours", 24),
         "projects": {},
@@ -69,6 +75,7 @@ def discover(config: dict, client, *, mode: str = "live") -> dict:
         project = {"id": project_id, "policy": policy.copy(), "profiles": [], "excluded": []}
         report["projects"][project_id] = project
         found = set()
+        eligible: dict[str, list[dict]] = {}
         for summary in summaries:
             arn = summary.get("inferenceProfileArn", "")
             try:
@@ -88,21 +95,35 @@ def discover(config: dict, client, *, mode: str = "live") -> dict:
                 if detail.get("inferenceProfileArn") != arn:
                     raise ValueError("AWS returned an unexpected profile ARN")
                 base_model, model_arns = verify_regional_profile(detail, config["region"])
-                entry = {
-                    "alias": alias_for(project_id, detail), "name": detail["inferenceProfileName"],
-                    "profile_arn": arn, "profile_id": detail["inferenceProfileId"],
-                    "base_model": base_model, "model_arns": model_arns,
-                    "region": config["region"],
-                    "transport": "invoke" if base_model.startswith("anthropic.claude-") else "converse",
-                }
                 if base_model not in policy.get("approved_model_ids", []):
                     project["excluded"].append({"profile_arn": arn, "base_model": base_model, "reason": "Model ID needs administrator approval"})
                     continue
-                project["profiles"].append(entry)
+                alias = alias_for(project_id, base_model)
+                entry = {
+                    "alias": alias, "name": detail["inferenceProfileName"],
+                    "profile_arn": arn, "profile_id": detail["inferenceProfileId"],
+                    "base_model": base_model, "model_arns": model_arns,
+                    "region": config["region"],
+                    # An application inference profile ARN ends in an opaque
+                    # profile id, so it names no provider. LiteLLM cannot resolve
+                    # a provider from it and refuses the invoke route, so every
+                    # approved profile is reached through the converse route.
+                    "transport": "converse",
+                }
+                eligible.setdefault(base_model, []).append(entry)
             except Exception as error:
                 # A failed read must never silently grant access. Keep errors visible
                 # in the administrator report, without persisting credentials.
                 project["excluded"].append({"profile_arn": arn, "reason": f"Cannot approve profile: {type(error).__name__}: {error}"})
+        for base_model, candidates in sorted(eligible.items()):
+            if len(candidates) == 1:
+                project["profiles"].append(candidates[0])
+            else:
+                for candidate in sorted(candidates, key=lambda item: item["profile_arn"]):
+                    project["excluded"].append({
+                        "profile_arn": candidate["profile_arn"], "base_model": base_model,
+                        "reason": "Ambiguous model route: multiple eligible profiles serve this model; select exactly one application profile ARN",
+                    })
         for missing in sorted(set(policy.get("profile_arns", [])) - found):
             project["excluded"].append({"profile_arn": missing, "reason": "Explicit profile was not found in this region/account"})
         project["profiles"].sort(key=lambda item: item["alias"])

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -45,7 +45,7 @@ def test_tokenizer_failure_does_not_send_request(report, request_data):
 
 
 def test_expired_discovery_is_rejected(report, request_data):
-    report["discovered_at"] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    report["discovered_at"] = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     with pytest.raises(PolicyDenied, match="expired"):
         check_request(report, "example", request_data, lambda **kwargs: 10)
 

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import secrets
 import shutil
@@ -10,7 +9,8 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from .config import ConfigError, atomic_json, read_config, read_env, read_json, write_env
+from .config import ConfigError, atomic_json, atomic_text, read_config, read_env, read_json, write_env
+from .local_state import client_keys_path, write_runtime_view
 
 
 def initialize(root: Path, aws_profile: str | None = None, aws_auth: str = "auto"):
@@ -41,19 +41,20 @@ def initialize(root: Path, aws_profile: str | None = None, aws_auth: str = "auto
     print("Next: set your project tag or profile ARNs, then run discover.")
 
 
-def docker(root: Path, args: list[str]):
+def docker(root: Path, args: list[str], *, region: str = "eu-west-2"):
     if not shutil.which("docker"):
         raise ValueError("Docker Engine or Docker Desktop with Compose v2 is required for the live gateway. The demo works without it.")
     command = ["docker", "compose", "-f", str(root / "compose.yaml")]
     runner_env = None
     if args[:1] != ["down"]:
         import yaml
+
         from .aws_auth import compose_auth, resolve_auth
-        overlay, runner_env = compose_auth(resolve_auth(root))
+        overlay, runner_env = compose_auth(resolve_auth(root), region=region)
         state = root / "state"
         state.mkdir(exist_ok=True)
         overlay_path = state / "compose.aws.yaml"
-        overlay_path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
+        atomic_text(overlay_path, yaml.safe_dump(overlay, sort_keys=False))
         command.extend(["-f", str(overlay_path)])
     result = subprocess.run([*command, *args], cwd=root, env=runner_env, check=False)
     if result.returncode:
@@ -87,6 +88,8 @@ def main(argv=None):
     discovery.add_argument("--aws-profile")
     discovery.add_argument("--aws-auth", choices=("auto", "env", "profile"))
     sub.add_parser("render", help="Generate LiteLLM config and a scoped IAM policy template")
+    preflight = sub.add_parser("preflight", help="Audit the approved models against the pinned LiteLLM")
+    preflight.add_argument("--catalog", type=Path, default=None, help="Catalogue to audit; defaults to state/catalog.json")
     sub.add_parser("up", help="Start the gateway and persistent database with Docker Compose")
     sub.add_parser("down", help="Stop containers; keep the database volume")
     sub.add_parser("provision", help="Create/update project teams and restricted virtual keys")
@@ -104,7 +107,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = args.root.resolve()
     state = root / "state"
+    key_path = root / "keys" / "client-keys.json"
     try:
+        if args.command in {"up", "provision", "claude"}:
+            key_path = client_keys_path(root)
         if args.command in ("menu", "configure"):
             from .onboarding import configure, menu
             (menu if args.command == "menu" else configure)(root)
@@ -122,6 +128,10 @@ def main(argv=None):
             print(f"Project config: {'present' if (root / 'projects.toml').exists() else 'run init'}")
             print("No AWS credentials or model calls were tested.")
             return
+        if args.command == "preflight":
+            from .preflight import main as preflight_main
+            catalogue = args.catalog or (state / "catalog.json")
+            raise SystemExit(preflight_main(["--catalog", str(catalogue)]))
         if args.command == "demo":
             from .demo import demo_report
             report = demo_report()
@@ -156,11 +166,13 @@ def main(argv=None):
                 if set(config["projects"]) != set(report["projects"]) or config["region"] != report["region"]:
                     raise ValueError("Projects/region changed; run discover again")
                 state.mkdir(exist_ok=True)
-                (state / "litellm.yaml").write_text(yaml_text(report), encoding="utf-8")
+                rendered = yaml_text(report)
+                atomic_text(state / "litellm.yaml", rendered)
                 atomic_json(state / "iam-policy.json", iam_policy(report))
+                write_runtime_view(state, report, rendered)
                 print("Generated state/litellm.yaml and state/iam-policy.json.")
                 if args.command == "up":
-                    docker(root, ["up", "-d", "--force-recreate", "gateway"])
+                    docker(root, ["up", "-d", "--force-recreate", "gateway"], region=config["region"])
                     print("Gateway: http://127.0.0.1:4000 | Admin: http://127.0.0.1:4000/ui")
                     print("Wait for startup, then run provision. UI password is in .env.")
                 return
@@ -169,8 +181,8 @@ def main(argv=None):
                 master = read_env(root / ".env").get("LITELLM_MASTER_KEY") or os.environ.get("LITELLM_MASTER_KEY")
                 if not master:
                     raise ValueError("Run init first; no administrator credential found")
-                provision(report, gateway_url, master, state / "client-keys.json")
-                print("Project teams and keys saved in state/client-keys.json. Keys were not printed.")
+                provision(report, gateway_url, master, key_path)
+                print("Project teams and keys saved in keys/client-keys.json. Keys were not printed.")
                 return
             if args.command == "models":
                 project = report["projects"].get(args.project)
@@ -180,7 +192,7 @@ def main(argv=None):
                 return
             if args.command == "claude":
                 from .admin import launch_claude
-                project = read_json(state / "client-keys.json").get(args.project)
+                project = read_json(key_path).get(args.project)
                 if not project:
                     raise ValueError("Project credential missing. Run provision first, or install your administrator-provided client file.")
                 if not project["models"]:
@@ -198,8 +210,9 @@ def main(argv=None):
                         model = project["models"][choice - 1]
                 extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
                 raise SystemExit(launch_claude(project, model, extra, cwd=args.cwd))
-        from .portal import create_app
         import uvicorn
+
+        from .portal import create_app
         print(f"{'DEMO: synthetic profiles, no LLM calls. ' if args.command == 'demo' else ''}Project screen: http://127.0.0.1:{args.port}")
         if not args.no_browser:
             webbrowser.open(f"http://127.0.0.1:{args.port}")
