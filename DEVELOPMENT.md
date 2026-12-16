@@ -1,12 +1,12 @@
 # InferenceHub — development guide and roadmap
 
-Last updated: **14 December 2026**. This is a living document for people and
+Last updated: **16 December 2026**. This is a living document for people and
 agents developing the project. Read it with [AGENTS.md](AGENTS.md), the user
 [README](README.md) and the latest [verification record](VERIFICATION.md).
 
 ## Where we stand
 
-Current source version: **0.1.2**. InferenceHub is a **local proof of concept**, preparing for a controlled
+Current source version: **0.1.3**. InferenceHub is a **local proof of concept**, preparing for a controlled
 workplace pilot. It has setup scripts for Linux and Windows, offline tests,
 project/profile discovery, policy enforcement, a model catalogue screen and
 Claude Code onboarding. It uses a real LiteLLM proxy and PostgreSQL in Docker.
@@ -41,6 +41,7 @@ not replace Claude Code's agent loop or make all models behave like Claude.
 | Regional policy | Every destination must be the configured region; recheck every 60 seconds | Tested with stubs; IAM/SCPs remain the external boundary |
 | Profile ambiguity | Refuse all matches for a model when more than one profile is eligible | Ordering-reversal regression test |
 | Client compatibility | Anthropic `/v1/messages`, Claude launcher, model discovery, text/tools | Real LiteLLM proxy and SSE tests; live Claude Code still pending |
+| Claude connection settings | Private temporary `--settings` file overrides ordinary routing preferences; managed policy retains precedence | Launcher lifecycle tests and official precedence docs; actual CLI acceptance pending |
 | Budgets | Native key and shared-team budgets in PostgreSQL | Config/provisioning checked; real database enforcement/billing not yet proven |
 | Request caps | Estimated input tokens, output parameter, input bytes, RPM/parallelism | Request-policy tests; input count is an estimate |
 | Model catalogue | Read-only local screen scoped by a project key | API and browser checks |
@@ -77,11 +78,17 @@ flowchart LR
    profiles are resolved on the host with Boto3; no AWS files/caches are mounted.
 6. Provisioning creates or updates a LiteLLM team and restricted key for each
    project. Saved credentials are reused rather than regenerated on upgrade.
-7. The launcher sets the gateway URL/key and chosen alias for the Claude Code
-   process. It can start in an explicitly selected code repository.
+7. The launcher supplies gateway URL/key, alias and explicit empty provider/auth
+   overrides in both the process environment and a private temporary `--settings`
+   JSON file. The file also sets the starting model and clears an ordinary
+   `apiKeyHelper`. It can start in a selected code repository. Ordinary Claude
+   settings remain loaded; managed policy retains precedence. The temporary file
+   is removed after the foreground process exits or launching fails.
 8. LiteLLM authenticates and meters requests. The hook checks project/team
-   membership, approved alias, request caps and current regional profile identity
-   before provider dispatch. The gateway translates the response/SSE format.
+   membership, approved alias, forbidden routing overrides (including `model_id`),
+   request caps and current regional profile identity before provider dispatch.
+   Both normalized arguments and the original client body are checked. The
+   gateway translates the response/SSE format.
 
 The catalogue screen is a separate loopback service. It reads authorized model
 and key information; it does not relay prompts or receive the master key.
@@ -119,6 +126,7 @@ and key information; it does not relay prompts or receive the master key.
 | `state/runtime/catalog.json` | Sanitized routing/policy copy; POSIX `0644` |
 | `state/runtime/litellm.yaml` | Generated proxy config using environment references; `0644` |
 | `state/runtime/` | Only state directory mounted into the gateway; POSIX `0755`, read-only mount |
+| OS temp `inferencehub-claude-*/settings.json` | Session gateway connection/key only; private atomic write, removed on exit/error; never packaged |
 
 Host state/client keys and the auth overlay are outside the mounted runtime
 view. The public view contains only approved model/profile metadata and policy
@@ -128,7 +136,9 @@ It contains no prompts, AWS keys or client credentials.
 On Windows, private writes are prepared in a temporary file. ACLs are backed up,
 changed for the executing account SID and verified. Failed hardening restores
 the earlier ACL; the original settings are replaced only after a usable candidate
-is ready. A fallback warning means folder permissions should be checked; it does
+is ready. The executing SID receives read, write and delete access so atomic
+replacement and temporary-key cleanup work even without parent delete-child
+permission. A fallback warning means folder permissions should be checked; it does
 not claim that a restricted token achieved an owner-only ACL. The native
 backup/restore behaviour follows Microsoft's
 [icacls documentation](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls).
@@ -151,6 +161,15 @@ implemented. A future shared AWS service should use a task IAM role instead.
   LiteLLM contract tests cover why Invoke cannot identify opaque profile IDs.
 - Alias stability is per project/model. Ambiguity must not silently select a
   different billing profile based on API enumeration order.
+- An approved alias never authorizes a client-supplied backend `model_id`. Reject
+  it before dispatch and retain a real `/v1/messages` regression test, including
+  streaming, against the pinned provider with an intercepted HTTP transport.
+- Claude connection settings belong in session `--settings` as well as the
+  process environment: ordinary settings can replace inherited environment
+  values. Explicit empty strings cancel legacy provider flags/auth headers.
+  Reserve `--settings` in launcher extras to avoid replacing that file. Do not
+  exclude normal settings sources or set provider-host bypass flags. Managed
+  organisation policy remains authoritative; validate it with the work CLI.
 - Budgets use native LiteLLM accounting and PostgreSQL. Do not add a competing
   dollar counter. Unknown pricing stays blocked; profile routes retain base-model
   metadata for capability/pricing lookup.
@@ -204,6 +223,11 @@ Do not update a version pin based on catalogue visibility alone.
   need a deliberate authentication/authorization design.
 - Source bind mounts are convenient for a pilot. A shared service should use a
   built image, durable database, managed secrets and controlled rollout.
+- Actual Claude Code settings merging and managed policy have not been exercised
+  here; launcher tests inspect its arguments/file lifetime, not a real CLI.
+  Managed provider/endpoint restrictions can require administrator approval for
+  the gateway. A forced termination of the launcher/OS may leave its private temp
+  file; automatic stale-secret cleanup and detached-session support remain open.
 
 ## Prioritized roadmap
 
@@ -220,6 +244,8 @@ because a function exists. Use a dated note for completed milestones.
   `eu-west-2` under the workplace IAM/SCP policy.
 - [ ] Test Claude Code read/edit/tool loops and streaming with a regional Claude
   baseline where available and the exact approved alternative model.
+- [ ] Validate session routing with existing user/project Bedrock settings, and
+  confirm managed connection and permission restrictions still take precedence.
 - [ ] Record costs, retries, latency and task success, then reconcile AWS usage.
 - [ ] Run the longer PILOT.md checks, including expiry and credential rotation.
 
@@ -234,6 +260,8 @@ because a function exists. Use a dated note for completed milestones.
   and explicit handling of revoked/changed profiles.
 - [ ] Improve key onboarding so a new developer does not paste a key manually;
   keep project scope and avoid distributing administrator credentials.
+- [ ] Define temporary connection-key cleanup after forced launcher termination,
+  and settings/key lifetimes for detached or background Claude sessions.
 - [ ] Add clearer model capability/context information and model-specific token
   counting where the provider supports it. Preserve safe estimate fallbacks.
 - [ ] Decide how alternative models should handle Claude-only parameters, with a
@@ -261,7 +289,18 @@ because a function exists. Use a dated note for completed milestones.
 - [ ] Evaluate other providers only with explicit residency/credential policies;
   never broaden the default AWS-only path by accident.
 
-### Completed in this repair pass
+### Completed — 16 December 2026 routing repair
+
+- [x] Reject `model_id` in normalized/original requests. Reproduced the bypass on
+  0.1.2 through the real Messages endpoint with Bedrock HTTP intercepted, then
+  verified 403 and no provider dispatch for normal/streaming requests after repair.
+- [x] Supply private session `--settings` for Claude connection values; clear
+  ordinary legacy provider/auth values without editing persistent settings.
+- [x] Verify temporary settings cleanup after success, child error, interruption
+  and write failure; grant the executing Windows SID delete access for cleanup.
+- [x] Document managed-policy precedence and add explicit workplace checks.
+
+### Completed — earlier repair pass
 
 - [x] Separate private host state from the container-readable runtime catalogue.
 - [x] Recover failed Windows ACL hardening without replacing working settings.

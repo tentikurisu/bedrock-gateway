@@ -24,6 +24,10 @@ flowchart LR
 
 An administrator selects a project's application inference profiles and approves their exact underlying model IDs. Discovery verifies that every destination is in the configured region, then exposes a project-scoped model alias. LiteLLM calls Bedrock using the selected **application inference profile ARN**, retaining project usage attribution.
 
+Requests select an approved alias. Client provider/routing overrides, including
+`model_id`, are rejected before provider dispatch; clients cannot substitute a
+different profile behind an approved alias.
+
 The project screen shows profile names, model IDs, ARNs, aliases, region and configured limits. The request path is **Claude Code → LiteLLM → Bedrock**; the screen does not relay prompts. Existing Anthropic SDK calls keep their request shape and configure a gateway URL, project key and alias. Native boto3/Bedrock-runtime API compatibility is not included in this first version.
 
 ## Prerequisites
@@ -166,7 +170,22 @@ sh /path/to/inferencehub/setup.sh claude --project payments --cwd /path/to/your-
 & 'C:\Dev\inferencehub\Setup.cmd' claude --project payments --cwd 'C:\Dev\your-code'
 ```
 
-The launcher configures the gateway for that process and maps Claude's tiers/subagent default to the chosen alias. User/project/managed Claude settings can override environment values; verify `/status` and gateway logs. Try a short text task followed by a harmless tool-based task, then check the chosen profile's AWS usage.
+The launcher supplies a private temporary JSON file with `claude --settings` and
+maps Claude's tiers/subagent default to the chosen alias. Its connection settings
+override ordinary user/project/local settings, including a saved
+`CLAUDE_CODE_USE_BEDROCK=1`. Empty provider/auth values prevent those older settings
+from restoring direct Bedrock routing or old credentials. The file contains the
+project gateway key, contains no AWS credentials and is removed when the launcher
+exits, including on launch errors. Existing Claude settings files are not edited.
+
+Managed organisation policy keeps precedence. The launcher leaves normal settings
+sources, permission rules and managed controls enabled; it cannot force the
+gateway where your administrator requires another connection. Use `/status` to
+check the active settings sources and gateway logs to confirm actual routing.
+Try a short text task followed by a harmless tool-based task, then check the chosen
+profile's AWS usage. See [Claude's settings precedence](https://code.claude.com/docs/en/settings#settings-precedence).
+`--settings` is reserved by this launcher; keep other preferences in your normal
+Claude settings files.
 
 ## Admin controls and daily use
 

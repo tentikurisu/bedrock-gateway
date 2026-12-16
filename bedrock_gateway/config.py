@@ -132,7 +132,9 @@ def restrict_windows_acl(path: Path) -> str | None:
         if saved.returncode:
             return "Could not back up Windows permissions; existing permissions retained."
         changed = subprocess.run(
-            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:(R,W)"],
+            # Atomic replacement and temporary-secret cleanup require DELETE
+            # on the file when the parent does not grant delete-child access.
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:(R,W,D)"],
             capture_output=True, text=True, check=False,
         )
         readable = False

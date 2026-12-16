@@ -22,7 +22,10 @@ time. None of them have been performed against your workplace account.
    approved aliases should appear. Repeat with B. Make a `/v1/messages` request
    for B's alias using A's key and expect a denial. Attempt
    `/bedrock/model/.../invoke` with a project key and expect a route denial. The
-   master key must be rejected for inference.
+   master key must be rejected for inference. An approved alias plus a different
+   profile in `model_id` must return 403 before invoking anything, with or without
+   streaming. Run the offline transport-interception regressions before trying
+   these denial checks against AWS.
 4. **Smoke test.** One short text request through the existing Anthropic SDK
    style, first non-streaming and then streaming. Check the selected application
    inference profile's CloudWatch metrics and invocation logging if enabled. Do
@@ -32,8 +35,10 @@ time. None of them have been performed against your workplace account.
    starts in that folder. Check `/status`, ask it to explain a tiny sample file,
    then request a harmless edit that exercises a tool call. Confirm `/model`
    discovery shows permitted aliases and check the gateway log for the actual
-   model and profile. User, project and managed Claude settings can override
-   routing, so verify the environment values that actually took effect.
+   model and profile. The launcher's temporary `--settings` connection values must
+   override ordinary user/project/local Bedrock settings, without changing those
+   files. Confirm `Command line arguments` appears in `/status`. Managed policy
+   must still apply; follow the connection/permission checks in ACCEPTANCE.md.
 6. **Limits.** Request `max_tokens` above the project cap and expect a denial
    before inference. Submit a system or tool prompt beyond the estimated context
    cap and expect a denial. Set a very small pilot budget and verify LiteLLM

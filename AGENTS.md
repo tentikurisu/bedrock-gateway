@@ -14,6 +14,11 @@ guide is the living architecture/status/roadmap document. Keep it current.
   destination ARNs. Never introduce implicit cross-region or premium fallback.
 - Model approvals and project identity are enforced on requests, not just in a
   picker. Identity comes from authenticated key/team metadata.
+- Reject client backend overrides including `model_id` in normalized arguments
+  and the original body. Keep a real Messages route regression before dispatch.
+- Claude connection values use private temporary session `--settings`, with
+  empty values for legacy provider/auth settings. Preserve normal permission
+  sources and managed policy; never use host-routing bypass flags to override it.
 - Multiple profiles for the same approved model are ambiguous: refuse them
   until the administrator selects exactly one. Preserve model-based aliases.
 - Use `local_state.client_keys_path` for legacy-key migration. Conflicting keys

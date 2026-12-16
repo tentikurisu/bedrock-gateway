@@ -25,38 +25,6 @@ ENCODED_ARN = urllib.parse.quote(PROFILE_ARN, safe="")
 CONVERSE_URL = f"https://bedrock-runtime.eu-west-2.amazonaws.com/model/{ENCODED_ARN}/converse"
 
 
-class _Captured(Exception):
-    """Stops the request before any network I/O."""
-
-
-@pytest.fixture
-def bedrock_request(monkeypatch):
-    """Capture the HTTP request LiteLLM would send to the Bedrock runtime."""
-    captured: list[dict] = []
-
-    class AsyncClient:
-        async def post(self, url=None, headers=None, data=None, **kwargs):
-            captured.append({"url": url, "data": data})
-            raise _Captured(url)
-
-    class SyncClient:
-        def post(self, url=None, headers=None, data=None, **kwargs):
-            captured.append({"url": url, "data": data})
-            raise _Captured(url)
-
-    from litellm.llms.bedrock.chat import converse_handler, invoke_handler
-
-    monkeypatch.setattr(invoke_handler, "get_async_httpx_client", lambda *a, **k: AsyncClient())
-    monkeypatch.setattr(converse_handler, "get_httpx_client", lambda *a, **k: SyncClient())
-    monkeypatch.setattr(converse_handler, "get_async_httpx_client", lambda *a, **k: AsyncClient())
-    # Signing needs credentials but never reaches the network.
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-2")
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    return captured
-
-
 def _router(entries):
     return Router(model_list=entries, num_retries=0)
 

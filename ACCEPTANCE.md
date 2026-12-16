@@ -89,13 +89,19 @@ print(response.content[0].text)
 Expect a normal Anthropic message. Then the same request with `"stream": True`
 must produce `text/event-stream` events beginning with `message_start`.
 
-## 4. Three denials, all free
+## 4. Four denials, before inference
+
+First run the offline `test_messages_model_id_override_is_denied_before_bedrock_dispatch`
+regression in `tests/test_litellm_integration.py` with the pinned LiteLLM installed.
+It intercepts provider HTTP and uses synthetic credentials; it must pass before
+testing denials with real credentials.
 
 | Attempt | Expected |
 |---|---|
 | Project A's key with project B's alias | 403 |
 | Project key to `/bedrock/model/<model>/invoke` | 403 |
 | Master key to `/v1/messages` | 403 |
+| Approved alias plus another profile in body `model_id` (also with `stream: true`) | 403 |
 
 None of these may invoke a model. Check the gateway log for the refusal reason.
 
@@ -123,9 +129,32 @@ Compare the gateway's reported spend with the profile's AWS usage. They will not
 match exactly: cached tokens, interrupted streams and failed calls are counted
 differently by the two systems. A large gap is a finding, not rounding.
 
+## 7. Claude Code connection settings and managed policy
+
+Launch through InferenceHub into a disposable code folder. Use ordinary
+`.claude/settings.json`/`.claude/settings.local.json` files containing
+`"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}` to reproduce the previous setup;
+test a user-level value too if one already exists. Keep unrelated permission
+rules in place. Do not edit managed settings or your real user settings for this
+check. Record the exact `claude --version` used.
+
+In `/status`, expect `Command line arguments` among the settings sources. A short
+text/tool task must reach the local gateway and the selected approved profile.
+Verify the original ordinary settings files remain unchanged and normal
+permission restrictions still apply. After exit (also test Ctrl+C), the temporary
+`inferencehub-claude-*/settings.json` used by that session must be gone. Do not
+copy its contents into logs: it contains the project key.
+
+Have your administrator confirm an applicable managed permission restriction is
+still enforced. If managed policy enforces a provider/endpoint, it must keep
+precedence over InferenceHub's session settings. An incompatible managed policy
+means the gateway needs an administrator-approved configuration before this step
+can pass; do not remove or bypass that policy. Record if no managed policy exists
+in the pilot environment, leaving managed-policy validation pending.
+
 ## Result
 
 Record the LiteLLM version, the model, the region, the cost and the time. If
-steps 0 to 6 pass, including budget refusal and usage reconciliation, continue
+steps 0 to 7 pass, including budget refusal and usage reconciliation, continue
 with [PILOT.md](PILOT.md). Record pending results explicitly while waiting for
 AWS usage data; do not count them as passed.

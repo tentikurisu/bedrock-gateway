@@ -50,9 +50,13 @@ def test_expired_discovery_is_rejected(report, request_data):
         check_request(report, "example", request_data, lambda **kwargs: 10)
 
 
-@pytest.mark.parametrize("field", ["api_base", "aws_region_name", "fallbacks", "mock_response"])
-def test_client_cannot_override_route(report, request_data, field):
-    request_data["proxy_server_request"] = {"body": {field: "override"}}
+@pytest.mark.parametrize("field", ["api_base", "aws_region_name", "fallbacks", "mock_response", "model_id"])
+@pytest.mark.parametrize("source", ["normalized", "raw"])
+def test_client_cannot_override_route(report, request_data, field, source):
+    if source == "raw":
+        request_data["proxy_server_request"] = {"body": {field: "override"}}
+    else:
+        request_data[field] = "override"
     with pytest.raises(PolicyDenied, match="overrides"):
         check_request(report, "example", request_data, lambda **kwargs: 10)
 

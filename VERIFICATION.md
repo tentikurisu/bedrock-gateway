@@ -1,13 +1,13 @@
-# Local verification — 14 December 2026
+# Local verification — 16 December 2026
 
-Source version **0.1.2**, verified on Windows with Python 3.11.9 and the pinned LiteLLM 1.113.4 proxy installed
+Source version **0.1.3**, verified on Windows with Python 3.11.9 and the pinned LiteLLM 1.113.4 proxy installed
 in the project environment (`.venv`). No AWS request, no Docker container and no
 model call was made.
 
 ## The suite
 
-**97 passed, 1 skipped**, with 40 dependency warnings. The skipped check validates
-POSIX runtime permissions and is exercised by the Linux CI matrix. Tests run
+**112 passed, 1 skipped**, with 40 dependency warnings. The skipped check validates
+POSIX runtime permissions and is enabled in the Linux CI matrix. Tests run
 against the same LiteLLM release the configured container
 image runs, so the routing and policy behaviour is checked against the real
 library rather than a stand-in.
@@ -22,6 +22,22 @@ library rather than a stand-in.
 - `tests/test_litellm_integration.py` proves the streaming path: the proxy emits
   Anthropic SSE (`message_start`, `content_block_delta`) and a policy breach is
   refused **before** any token is streamed.
+- The same file now tests an approved alias with an unapproved profile in
+  `model_id` through the actual `/v1/messages` ASGI route, both streaming and
+  non-streaming. A control request reaches the real Bedrock adapter with the
+  approved full ARN; its HTTP transport deliberately raises before network I/O.
+  The override returns 403 and never reaches that transport. These two tests
+  failed against the unpatched 0.1.2 admission policy, reproducing dispatch, then
+  passed with the repair. Auth/database and AWS profile responses remain mocked.
+- `tests/test_admission.py` checks forbidden overrides in both normalized
+  arguments and the original body, now including `model_id`.
+- `tests/test_claude_launcher.py` inspects the actual temporary settings during
+  the mocked child call: gateway URL/key, selected alias, explicit empty legacy
+  provider/auth values, no AWS keys in JSON, preserved normal settings files,
+  reserved `--settings` and chosen working directory. It checks cleanup after
+  success, nonzero exit, `OSError`, `KeyboardInterrupt` and settings-write failure.
+  The private writer and Windows ACL operations run on the host; Claude itself
+  is not installed or invoked.
 - `tests/test_preflight.py` proves every approved model can be tokenised and
   priced, and that LiteLLM's own pricing gate would not refuse the alias.
 - `tests/test_boot_without_tomllib.py` checks hook import with `tomllib` blocked.
@@ -41,7 +57,7 @@ library rather than a stand-in.
 Commands executed from the project with `.venv` selected:
 
 ```text
-python -m pytest -q --disable-warnings  -> 97 passed, 1 skipped
+python -m pytest -q --disable-warnings  -> 112 passed, 1 skipped
 python -m ruff check .                 -> All checks passed
 python -m mypy                         -> Success, 16 source files
 git diff --check                       -> clean
@@ -49,11 +65,22 @@ git diff --check                       -> clean
 
 `PYTHONDONTWRITEBYTECODE=1` and `LITELLM_LOCAL_MODEL_COST_MAP=true` were set;
 checker caches were directed to the task's scratch directory. Tests used only
-synthetic credentials. The two Windows ACL failures observed during review now
-pass, and rollback is also covered with an injected access failure.
+synthetic credentials. Windows temporary-file tests exposed missing delete
+permission on the hardened file. The executing SID now gets read/write/delete;
+private atomic writes and cleanup pass in the OS temp directory. ACL rollback
+remains covered with an injected access failure.
 
 ## What was found and fixed
 
+- **Client `model_id` could bypass the selected profile.** It is now rejected
+  before provider dispatch, independently of IAM, in the original request and
+  normalized proxy arguments. Real Messages route regressions cover both modes.
+- **Inherited environment alone did not pin Claude's connection.** The launcher
+  now writes private session `--settings` connection values, including empty
+  provider/auth overrides, and removes the file after the child finishes or
+  launching fails. Persistent Claude settings and normal permission sources are
+  retained. Managed policy retains precedence; no host-routing bypass flag or
+  settings-source exclusion is introduced.
 - **The invoke route could never have worked.** LiteLLM 1.113.4 cannot resolve a
   provider from an application inference profile ARN, because the profile id names
   no provider, and it refuses that route with a message pointing at the converse
@@ -104,6 +131,14 @@ budgets, workplace IAM permissions, Bedrock inference, the Claude Code tool loop
 and Linux operation. [ACCEPTANCE.md](ACCEPTANCE.md) is the short go/no-go for
 this; [PILOT.md](PILOT.md) is the wider pilot. None of it has been performed
 against a real account.
+
+Specifically, run the Claude Code connection checks with existing user/project
+Bedrock settings and with applicable managed connection/permission policy.
+Official [settings precedence](https://code.claude.com/docs/en/settings#settings-precedence)
+and [empty environment overrides](https://code.claude.com/docs/en/env-vars#precedence)
+were checked for this implementation. Launcher tests verify our file/arguments
+and cleanup, not Claude's actual settings merge or your organisation's policy.
+The live CLI version and results must be recorded in ACCEPTANCE.md/PILOT.md.
 
 ## Static checks
 

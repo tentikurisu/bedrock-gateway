@@ -52,7 +52,7 @@ def test_real_litellm_route_allowlist_excludes_native_bypass_routes(route, allow
 
 
 @pytest.fixture
-def proxy_client(report, monkeypatch):
+def proxy_client(report, monkeypatch, request):
     """The real LiteLLM proxy, router and hook, with the backend and auth mocked."""
     import httpx
     from litellm import Router
@@ -62,8 +62,9 @@ def proxy_client(report, monkeypatch):
     from bedrock_gateway.render import render_litellm
 
     config = render_litellm(report)
-    for entry in config["model_list"]:
-        entry["litellm_params"]["mock_response"] = "Gateway test passed"
+    if getattr(request, "param", "mock") == "mock":
+        for entry in config["model_list"]:
+            entry["litellm_params"]["mock_response"] = "Gateway test passed"
     router = Router(model_list=config["model_list"], num_retries=0)
     monkeypatch.setattr(proxy, "llm_router", router)
     monkeypatch.setattr(proxy, "llm_model_list", config["model_list"])
@@ -102,6 +103,37 @@ def test_real_proxy_messages_endpoint_executes_hook_and_returns_anthropic_shape(
                 response = await client.post("/v1/messages", json={**payload, "max_tokens": 999999})
                 assert response.status_code == 400
                 assert "output limit" in response.text
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("proxy_client", ["bedrock"], indirect=True)
+@pytest.mark.parametrize("stream", [False, True])
+def test_messages_model_id_override_is_denied_before_bedrock_dispatch(proxy_client, bedrock_request, stream):
+    """Real ASGI route, hook, router and provider; only auth/AWS I/O are replaced."""
+    from urllib.parse import quote
+
+    client_factory, config = proxy_client
+    selected = config["model_list"][0]
+    approved_arn = selected["litellm_params"]["model"].removeprefix("bedrock/converse/")
+    other_arn = "arn:aws:bedrock:eu-west-2:111122223333:application-inference-profile/unapproved001"
+
+    async def exercise():
+        async with client_factory() as client:
+            payload = {"model": selected["model_name"], "max_tokens": 64, "messages": [{"role": "user", "content": "Hello"}]}
+            # A control request proves this alias would reach the actual Bedrock
+            # adapter. The transport deliberately fails before any network I/O.
+            control = await client.post("/v1/messages", json=payload)
+            assert control.status_code >= 500, control.text
+            assert bedrock_request
+            assert bedrock_request[-1]["url"] == f"https://bedrock-runtime.eu-west-2.amazonaws.com/model/{quote(approved_arn, safe='')}/converse"
+            bedrock_request.clear()
+
+            denied = await client.post("/v1/messages", json={**payload, "stream": stream, "model_id": other_arn})
+            assert denied.status_code == 403, denied.text
+            assert "provider/routing overrides" in denied.text
+            assert "message_start" not in denied.text
+            assert bedrock_request == [], "Rejected request reached the Bedrock transport"
 
     asyncio.run(exercise())
 

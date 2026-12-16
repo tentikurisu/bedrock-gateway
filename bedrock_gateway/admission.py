@@ -14,7 +14,7 @@ PROMPT_FIELDS = ("messages", "system", "tools", "tool_choice", "thinking", "outp
 FORBIDDEN_OVERRIDES = {
     "api_key", "api_base", "base_url", "aws_region_name", "aws_region", "aws_access_key_id",
     "aws_secret_access_key", "aws_session_token", "aws_role_name", "aws_profile_name",
-    "aws_bedrock_runtime_endpoint", "custom_llm_provider", "base_model", "model_list",
+    "aws_bedrock_runtime_endpoint", "custom_llm_provider", "base_model", "model_list", "model_id",
     "fallbacks", "context_window_fallbacks", "mock_response", "litellm_params",
 }
 

@@ -8,3 +8,6 @@ __pycache__/
 *.bak
 projects.toml
 dist/
+PILOT.md
+AGENTS.ms
+ACCEPTANCE.md

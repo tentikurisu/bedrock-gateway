@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import httpx
@@ -67,13 +68,21 @@ def provision(report: dict, base_url: str, master_key: str, key_path: Path, clie
     return saved
 
 
-def claude_environment(project: dict, model: str) -> dict[str, str]:
+def _claude_connection_environment(project: dict, model: str) -> dict[str, str]:
     if model not in project["models"]:
         raise ValueError("Choose one of this project's allowed model aliases")
-    env = os.environ.copy()
-    for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"):
-        env.pop(name, None)
-    env.update({
+    # Empty strings cancel provider/auth values from ordinary settings files.
+    # Omitting these keys only clears the shell; Claude would restore file values.
+    return {
+        "CLAUDE_CODE_USE_BEDROCK": "",
+        "CLAUDE_CODE_USE_VERTEX": "",
+        "CLAUDE_CODE_USE_FOUNDRY": "",
+        "CLAUDE_CODE_USE_MANTLE": "",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
+        "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_CUSTOM_HEADERS": "",
+        "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "",
         "ANTHROPIC_BASE_URL": project["gateway_url"],
         "ANTHROPIC_AUTH_TOKEN": project["key"],
         "ANTHROPIC_MODEL": model,
@@ -85,11 +94,19 @@ def claude_environment(project: dict, model: str) -> dict[str, str]:
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(project.get("max_output_tokens", 4096)),
         "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-    })
-    return env
+    }
+
+
+def claude_environment(project: dict, model: str) -> dict[str, str]:
+    return {**os.environ, **_claude_connection_environment(project, model)}
 
 
 def launch_claude(project: dict, model: str, extra: list[str], cwd: Path | None = None) -> int:
+    for arg in extra:
+        if arg == "--":
+            break
+        if arg.split("=", 1)[0] == "--settings":
+            raise ValueError("--settings is supplied by InferenceHub for this session; use normal Claude settings files for other preferences")
     executable = shutil.which("claude")
     if not executable:
         raise ValueError("Claude Code is not on PATH. Install it using your approved method, then reopen Setup.")
@@ -97,4 +114,14 @@ def launch_claude(project: dict, model: str, extra: list[str], cwd: Path | None 
         cwd = cwd.expanduser().resolve()
         if not cwd.is_dir():
             raise ValueError("The code folder does not exist or is not a directory")
-    return subprocess.call([executable, *extra], cwd=cwd, env=claude_environment(project, model), shell=False)
+    connection = _claude_connection_environment(project, model)
+    # --settings outranks ordinary user/project settings, but remains below
+    # managed organisation policy. Keep normal settings sources and permissions.
+    settings = {"env": connection, "model": model, "apiKeyHelper": ""}
+    with tempfile.TemporaryDirectory(prefix="inferencehub-claude-") as temporary:
+        path = Path(temporary) / "settings.json"
+        atomic_json(path, settings)
+        return subprocess.call(
+            [executable, "--settings", str(path), *extra], cwd=cwd,
+            env=claude_environment(project, model), shell=False,
+        )
