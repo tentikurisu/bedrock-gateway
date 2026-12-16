@@ -8,6 +8,10 @@ __pycache__/
 *.bak
 projects.toml
 dist/
+
+# Local development notes and agent instructions
 PILOT.md
 AGENTS.md
 ACCEPTANCE.md
+DEVELOPMENT.md
+VERIFICATION.md

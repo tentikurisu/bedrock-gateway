@@ -4,11 +4,6 @@ Use Claude Code and applications that already speak the Anthropic Messages API w
 
 **InferenceHub** packages **LiteLLM** with project discovery, regional checks, a local project screen and a Claude Code launcher. LiteLLM handles API translation; InferenceHub handles onboarding and project policy. It starts as a local proof of concept, with a path towards a persistent shared AWS gateway.
 
-For architecture, current implementation status, development instructions and
-future priorities, read the living [DEVELOPMENT.md](DEVELOPMENT.md). Agent work
-starts with [AGENTS.md](AGENTS.md). Actual check results are in
-[VERIFICATION.md](VERIFICATION.md).
-
 **Linux and Windows are supported by the source and setup scripts. AWS access keys can come from terminal environment variables or the AWS credentials file. SSO and a GitHub connection are not required for those methods.** The initial inference region is **London (`eu-west-2`)**. Live AWS/Docker/Claude Code acceptance still needs testing in your workplace environment.
 
 ## How it works
@@ -270,9 +265,12 @@ python -m pytest -q
 python scripts/package.py
 ```
 
-[VERIFICATION.md](VERIFICATION.md) records checks performed; [ACCEPTANCE.md](ACCEPTANCE.md) covers live workplace testing. Linux/Windows CI jobs are included; local Windows tests do not establish Linux runtime acceptance.
+Linux/Windows CI jobs are included; local Windows tests do not establish Linux
+runtime acceptance. Before relying on a live deployment, check project isolation,
+profile attribution, streaming/tool use, database persistence and budget refusal
+with your workplace's approved credentials and models.
 
-The ZIP packager uses a source allowlist. `.env`, `state/`, `keys/`, `.venv`, the real `projects.toml`, backups and caches are ignored by Git and excluded from the download. Keep account/profile-specific settings local. Commit the generic source and push to a repository you create. Setup does not connect to GitHub or publish anything.
+The ZIP packager uses a source allowlist. `.env`, `state/`, `keys/`, `.venv`, the real `projects.toml`, backups and caches are ignored by Git and excluded from the download. Local development notes and agent instructions are also excluded. Keep account/profile-specific settings local. Commit the generic source and push to a repository you create. Setup does not connect to GitHub or publish anything.
 
 ## References
 
