@@ -1,0 +1,9 @@
+# Applied automatically only when Podman is selected.
+# Relabel only the three project bind mounts for SELinux; never mount/relabel
+# AWS source files, private host state, keys, or the whole home directory.
+services:
+  gateway:
+    volumes:
+      - ./state/runtime:/app/state:ro,z
+      - ./gateway_hook.py:/app/gateway_hook.py:ro,z
+      - ./bedrock_gateway:/app/bedrock_gateway:ro,z

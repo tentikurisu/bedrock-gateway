@@ -90,7 +90,7 @@ def compose_auth(auth: AwsAuth, *, region: str = "eu-west-2", environ=None) -> t
         if not auth.credentials_file.is_file() and not auth.config_file.is_file():
             raise ValueError("No AWS credentials/config file found. Configure a file profile or export terminal access keys.")
         # Resolve with the host user's permissions. Only this profile's resolved
-        # credentials cross into Docker; source files and SSO caches stay local.
+        # credentials cross into containers; source files and SSO caches stay local.
         credentials = create_session(auth, region).get_credentials()
         if credentials is None:
             raise ValueError("The selected AWS profile did not resolve any credentials")

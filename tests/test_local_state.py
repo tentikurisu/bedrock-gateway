@@ -137,19 +137,19 @@ def test_private_write_failure_keeps_the_previous_settings(monkeypatch, tmp_path
     assert path.read_text() == "ORIGINAL=preserved\n"
 
 
-def test_up_prepares_runtime_and_migrates_keys_before_starting_docker(monkeypatch, tmp_path, report):
+def test_up_prepares_runtime_and_migrates_keys_before_starting_containers(monkeypatch, tmp_path, report):
     from bedrock_gateway.cli import main
     write_config(tmp_path / "projects.toml", demo_config())
     atomic_json(tmp_path / "state" / "catalog.json", report)
     legacy = tmp_path / "state" / "client-keys.json"
     atomic_json(legacy, {"example": {"key": "sk-synthetic-existing"}})
     calls = []
-    def docker_spy(root, args, **kwargs):
+    def compose_spy(root, args, **kwargs):
         assert not legacy.exists()
         assert read_json(root / "keys" / "client-keys.json")["example"]["key"] == "sk-synthetic-existing"
         assert read_json(root / "state" / "runtime" / "catalog.json")["region"] == "eu-west-2"
         assert (root / "state" / "runtime" / "litellm.yaml").is_file()
         calls.append(args)
-    monkeypatch.setattr("bedrock_gateway.cli.docker", docker_spy)
+    monkeypatch.setattr("bedrock_gateway.cli.run_compose", compose_spy)
     main(["--root", str(tmp_path), "up"])
     assert calls == [["up", "-d", "--force-recreate", "gateway"]]

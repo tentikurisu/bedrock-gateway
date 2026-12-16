@@ -29,7 +29,7 @@ def test_the_bundle_carries_the_source_a_pilot_needs(archive):
     present = names(archive)
     for expected in (
         "README.md", "LICENSE",
-        "pyproject.toml", "compose.yaml", "gateway_hook.py", "bootstrap.py",
+        "pyproject.toml", "compose.yaml", "compose.podman.yaml", "gateway_hook.py", "bootstrap.py",
         "Setup.cmd", "setup.sh", "projects.example.toml",
         "bedrock_gateway/cli.py", "bedrock_gateway/preflight.py", "bedrock_gateway/static/index.html",
     ):

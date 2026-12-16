@@ -141,12 +141,19 @@ def configure(root: Path):
 
 def menu(root: Path):
     while True:
-        print("\nINFERENCEHUB\n1  Try demo (no AWS required)\n2  Configure a project\n3  Start gateway + open project screen\n4  Launch Claude Code\n5  Check prerequisites\n6  Stop gateway (keep usage database)\n7  Refresh profiles from AWS\n8  Check approved models before starting\nQ  Exit")
+        print("\nINFERENCEHUB\n1  Try demo (no AWS required)\n2  Configure a project\n3  Start gateway + open project screen\n4  Launch Claude Code\n5  Check prerequisites\n6  Stop gateway (keep usage database)\n7  Refresh profiles from AWS\n8  Check approved models before starting\n9  Choose Docker or Podman\nQ  Exit")
         choice = input("Choose: ").strip().lower()
         if choice == "q":
             return
         command: list[str] | None = None
         try:
+            if choice == "9":
+                from .containers import save_engine
+                saved = read_env(root / ".env").get("GATEWAY_CONTAINER_ENGINE", "auto")
+                selected = input(f"Container engine: auto, docker, podman [{saved}]: ").strip() or saved
+                save_engine(root, selected)
+                print(f"Saved container engine: {selected}")
+                continue
             if choice == "2":
                 configure(root)
                 continue
@@ -182,7 +189,7 @@ def menu(root: Path):
                         pass
                     time.sleep(2)
                 if not ready:
-                    raise ValueError("Gateway did not become ready. Check: docker compose logs gateway")
+                    raise ValueError("Gateway did not become ready. Run: python -m bedrock_gateway logs")
                 result = subprocess.run([sys.executable, "-m", "bedrock_gateway", "--root", str(root), "provision"], check=False)
                 if result.returncode == 0:
                     print("Project key is in keys/client-keys.json. Paste only your project's key into the screen.")

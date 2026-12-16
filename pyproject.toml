@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "inferencehub"
-version = "0.1.3"
+version = "0.1.4"
 description = "Project-scoped, single-region Bedrock onboarding for LiteLLM and Claude Code"
 requires-python = ">=3.11"
 dependencies = ["boto3>=1.40,<2", "httpx>=0.28,<1", "PyYAML>=6,<7", "fastapi>=0.115,<1", "uvicorn>=0.34,<1"]

@@ -6,7 +6,8 @@ import pytest
 import yaml
 
 from bedrock_gateway.aws_auth import compose_auth, create_session, resolve_auth, save_selection
-from bedrock_gateway.cli import docker, initialize
+from bedrock_gateway.cli import initialize
+from bedrock_gateway.containers import run_compose
 
 
 def file_environment(tmp_path):
@@ -141,25 +142,32 @@ def test_explicit_discovery_choice_is_retained_for_the_next_gateway_start(tmp_pa
     assert "unwanted" not in (tmp_path / ".env").read_text()
 
 
-def test_docker_forwards_keys_only_through_process_environment(monkeypatch, tmp_path):
+@pytest.mark.parametrize("engine", ["docker", "podman"])
+def test_compose_forwards_keys_only_through_process_environment(monkeypatch, tmp_path, engine):
+    monkeypatch.setenv("GATEWAY_CONTAINER_ENGINE", engine)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "env-test-key")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "env-test-secret")
-    monkeypatch.setattr("shutil.which", lambda command: "docker")
+    monkeypatch.setattr("shutil.which", lambda command: command if command in {engine, "podman-compose"} else None)
     calls = []
     def run(command, **kwargs):
-        if command[0] != "docker":
+        if command[-1] == "version":
+            return SimpleNamespace(returncode=0, stdout="Compose test version")
+        if command[0] != engine:
             return SimpleNamespace(returncode=1, stdout="", stderr="not available in this mock")
         calls.append((command, kwargs))
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr("subprocess.run", run)
-    docker(tmp_path, ["up", "-d", "gateway"])
+    run_compose(tmp_path, ["up", "-d", "gateway"])
     command, kwargs = calls[0]
     assert kwargs["env"]["AWS_SECRET_ACCESS_KEY"] == "env-test-secret"
     assert "env-test" not in " ".join(command)
     assert "env-test" not in (tmp_path / "state" / "compose.aws.yaml").read_text()
+    if engine == "podman":
+        assert str(tmp_path / "compose.podman.yaml") in command
+        assert kwargs["env"]["PODMAN_COMPOSE_PROVIDER"] == "podman-compose"
     monkeypatch.delenv("AWS_ACCESS_KEY_ID")
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
-    docker(tmp_path, ["down"])
+    run_compose(tmp_path, ["down"])
     assert calls[1][0][-1] == "down"
 
 

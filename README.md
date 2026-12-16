@@ -4,7 +4,7 @@ Use Claude Code and applications that already speak the Anthropic Messages API w
 
 **InferenceHub** packages **LiteLLM** with project discovery, regional checks, a local project screen and a Claude Code launcher. LiteLLM handles API translation; InferenceHub handles onboarding and project policy. It starts as a local proof of concept, with a path towards a persistent shared AWS gateway.
 
-**Linux and Windows are supported by the source and setup scripts. AWS access keys can come from terminal environment variables or the AWS credentials file. SSO and a GitHub connection are not required for those methods.** The initial inference region is **London (`eu-west-2`)**. Live AWS/Docker/Claude Code acceptance still needs testing in your workplace environment.
+**Linux and Windows are supported by the source and setup scripts, with Docker or Podman Compose. AWS access keys can come from terminal environment variables or the AWS credentials file. SSO and a GitHub connection are not required for those methods.** The initial inference region is **London (`eu-west-2`)**. Live AWS/container/Claude Code acceptance still needs testing in your workplace environment.
 
 ## How it works
 
@@ -30,13 +30,54 @@ The project screen shows profile names, model IDs, ARNs, aliases, region and con
 | Requirement | Linux | Windows |
 |---|---|---|
 | Python 3.11+ | `python3`, with venv/pip support for your distribution | `py` or `python` on PATH |
-| Docker with Compose v2 | Docker Engine plus Compose plugin, or Docker Desktop | Docker Desktop using Linux containers |
+| Container engine + Compose | Docker with Compose v2, or Podman + podman-compose (work target: **5.8.2 / 1.6.0**) | Docker Desktop using Linux containers, or a running Podman machine with a working Compose provider |
 | Claude Code | Installed and available as `claude` | Installed and available as `claude` |
 | AWS credentials | Terminal access keys or existing credentials file | Terminal access keys or existing credentials file |
 
-The AWS CLI is optional for key/file authentication, but useful for checking identity and permissions. Setup downloads Python packages and Docker images, so use your workplace's normal installation and network settings. It creates `.venv` inside this folder and does not install system packages.
+The AWS CLI is optional for key/file authentication, but useful for checking identity and permissions. Setup downloads Python packages and container images, so use your workplace's normal installation and network settings. It creates `.venv` inside this folder and does not install system packages, container engines or Compose providers.
 
-On Linux, run setup as your normal user with Docker access. Running through `sudo` can change the home directory and remove exported AWS variables. If Python's venv/pip support is missing, install it through your distribution's normal package-management process first.
+On Linux, run setup as your normal user with Docker access or working rootless Podman. Running through `sudo` can change the home directory and remove exported AWS variables. If Python's venv/pip support is missing, install it through your distribution's normal package-management process first.
+
+## Using Podman at work
+
+The Podman path targets **Podman 5.8.2 with podman-compose 1.6.0**. Their Compose
+files are checked with the real 1.6.0 parser; a live rootless Linux/Bedrock trial
+is still required. Confirm your approved installation first:
+
+```sh
+podman --version
+podman-compose --version
+export GATEWAY_CONTAINER_ENGINE=podman
+sh setup.sh doctor
+sh setup.sh
+```
+
+Configure your AWS credentials/project as below. Then choose **9 — Choose Docker
+or Podman** and select `podman`, or run `sh setup.sh engine podman` after `init`.
+This saves `GATEWAY_CONTAINER_ENGINE=podman` in the local `.env`. You can then
+use the usual menu and `up`, `down`, `ps`, `logs` commands. For example:
+
+```sh
+sh setup.sh up
+sh setup.sh ps
+sh setup.sh logs
+```
+
+Without a selection, `auto` tries working Docker Compose first, then Podman.
+A terminal `GATEWAY_CONTAINER_ENGINE` overrides the saved choice. When
+`podman-compose` is on PATH, the launcher sets `PODMAN_COMPOSE_PROVIDER` to that
+executable so Podman's wrapper does not pick Docker Compose instead. An explicit
+terminal `PODMAN_COMPOSE_PROVIDER` is respected. [Podman provider selection](https://docs.podman.io/en/v5.8.2/markdown/podman-compose.1.html)
+
+The launcher automatically includes `compose.podman.yaml`, adding SELinux `z`
+labels only to the three read-only project mounts. AWS credential files and
+private state stay on the host; it does not change their ownership/permissions.
+Images use explicit registries to avoid Podman short-name prompts. On Windows,
+the Podman machine must already be running and able to share the project folder.
+
+Docker and Podman have separate databases/volume stores. Choose one engine for
+daily use; switching does not transfer budgets, usage or keys. The launcher
+does not switch engines after a container operation fails.
 
 ## Start on Linux or Windows
 
@@ -54,7 +95,7 @@ sh setup.sh
 
 Windows users can also double-click `Setup.cmd` when using file-based credentials. **Terminal-only variables require starting Setup from that same terminal**; File Explorer does not inherit a separate terminal's variables.
 
-Choose **1 — Try demo** to see the interface without AWS, Docker or model calls. It displays synthetic example profiles, not an availability list. Choose **2 — Configure a project** for real discovery, then **3 — Start gateway + open project screen**.
+Choose **1 — Try demo** to see the interface without AWS, containers or model calls. It displays synthetic example profiles, not an availability list. Choose **2 — Configure a project** for real discovery, then **3 — Start gateway + open project screen**.
 
 ## AWS login option A: terminal environment variables
 
@@ -82,7 +123,7 @@ $env:AWS_SESSION_TOKEN = 'YOUR_SESSION_TOKEN'
 
 Choose `env` in the wizard, or leave `auto` selected. No named profile or `.aws` directory is needed. If switching to a key pair without a session token, remove any old `AWS_SESSION_TOKEN` from the terminal.
 
-Host discovery and the Docker gateway use the same selected key pair. Keys pass to Docker through the subprocess environment; setup does not write them into source, `projects.toml`, generated YAML or the tool's `.env`. The container retains its supplied environment until recreated. After renewing terminal credentials, run **Start gateway** again from the terminal containing the new values.
+Host discovery and the container gateway use the same selected key pair. Keys pass to Docker/Podman through the subprocess environment; setup does not write them into source, `projects.toml`, generated YAML or the tool's `.env`. The container retains its supplied environment until recreated. After renewing terminal credentials, run **Start gateway** again from the terminal containing the new values.
 
 ## AWS login option B: credentials file
 
@@ -99,12 +140,12 @@ aws_session_token = YOUR_SESSION_TOKEN
 Choose `profile` in the wizard and enter `work`. If the file uses `[default]`, enter `default`. A separate AWS config file is not needed for a simple access-key profile. More advanced SSO/role profiles depend on your normal host-side SDK login and still need workplace acceptance testing; they are not required for access-key file authentication.
 
 The host resolves only the selected profile with Boto3 and supplies a credential
-snapshot to Docker through its environment. Source files and SSO caches stay on
+snapshot to Docker/Podman through its environment. Source files and SSO caches stay on
 the host, so owner-only credentials files work without widening their permissions.
 Custom locations work through `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 Refresh/rotate credentials on the host and recreate the gateway afterwards; the
-container does not automatically renew this snapshot. Docker administrators can
-inspect its environment, so treat Docker access as access to those credentials.
+container does not automatically renew this snapshot. Container engine administrators can
+inspect its environment, so treat engine access as access to those credentials.
 
 **Selection rules:** `auto` uses a complete terminal key pair first, otherwise a file profile. A partial terminal pair produces an error. `env` requires terminal keys. `profile` selects the saved file profile even if terminal access keys or a different `AWS_PROFILE` exist. An explicit `--aws-profile work` also selects file authentication; explicit discovery selections are saved for the next gateway start. Only the chosen mode/profile name is stored as `GATEWAY_AWS_AUTH` / `GATEWAY_AWS_PROFILE` in the local `.env`.
 
@@ -139,7 +180,7 @@ Your identity needs `bedrock:ListInferenceProfiles`, `bedrock:GetInferenceProfil
 
 ## Start the gateway and launch Claude Code
 
-Choose **3 — Start gateway + open project screen**. It starts LiteLLM/PostgreSQL, waits for startup and provisions project teams/keys. The first run downloads the Docker images.
+Choose **3 — Start gateway + open project screen**. It starts LiteLLM/PostgreSQL using the selected engine, waits for startup and provisions project teams/keys. The first run downloads the container images.
 
 - Project screen: <http://127.0.0.1:8080>
 - LiteLLM endpoint: <http://127.0.0.1:4000>
@@ -153,7 +194,7 @@ the operation for explicit resolution. Only the sanitized `state/runtime/`
 catalogue/configuration is mounted into the gateway. Private keys and host-only
 state remain outside that mount.
 
-Leave the screen running and use another terminal for Claude Code, or press Ctrl+C to return to the menu while Docker continues running. Choose **4 — Launch Claude Code**, select the project, enter your code folder and choose a model. Direct launch is also supported:
+Leave the screen running and use another terminal for Claude Code, or press Ctrl+C to return to the menu while the containers continue running. Choose **4 — Launch Claude Code**, select the project, enter your code folder and choose a model. Direct launch is also supported:
 
 ```sh
 # Linux: absolute paths allow launching from another directory.
@@ -206,7 +247,7 @@ sh setup.sh provision
 
 `up` recreates the gateway to load changes/renewed credentials and retains the database. Allow startup to finish before `provision`. The catalogue expires after 24 hours, so refresh at least daily during this pilot. The hook also rechecks profile status/destinations against AWS every 60 seconds and denies unverifiable requests. Enforce regional restrictions in IAM/SCPs too; cached application checks are not a residency boundary.
 
-Run `preflight` before starting the gateway. It checks that LiteLLM can tokenise, price and route every approved model; a model that fails would otherwise be refused at the first request with an unexplained error. It needs LiteLLM, which the host tool does not install, so run it either with `python -m pip install "litellm[proxy]==1.113.4"` or inside the running gateway with `docker compose exec gateway python -m bedrock_gateway.preflight --catalog /app/state/catalog.json`.
+Run `preflight` before starting the gateway. It checks that LiteLLM can tokenise, price and route every approved model; a model that fails would otherwise be refused at the first request with an unexplained error. It needs LiteLLM, which the host tool does not install, so run it either with `python -m pip install "litellm[proxy]==1.113.4"` or inside the running gateway with `docker compose exec gateway python -m bedrock_gateway.preflight --catalog /app/state/catalog.json`. For Podman, replace `docker compose` with `podman compose -f compose.yaml -f compose.podman.yaml`; these direct commands run from the tool folder.
 
 Choose **6 — Stop gateway** to stop containers while retaining usage data. **7 — Refresh profiles** re-reads AWS and **8 — Check approved models** runs the preflight. `doctor` checks local commands without model calls; AWS CLI/Git are optional there. Other examples (on Windows replace `sh setup.sh` with `.\Setup.cmd`):
 
@@ -218,6 +259,8 @@ sh setup.sh discover --aws-profile work
 sh setup.sh preflight
 sh setup.sh models --project payments
 sh setup.sh portal --port 8081
+sh setup.sh ps
+sh setup.sh logs
 sh setup.sh down
 ```
 
@@ -242,7 +285,7 @@ response = client.messages.create(
 
 ## Proof-of-concept limits
 
-- Real model access, Docker credential handling and Claude Code tool loops need a workplace trial. The synthetic demo is not evidence of regional model availability. Profiles requiring cross-region inference are excluded even if that leaves no Claude choice.
+- Real model access, Docker/Podman credential handling and Claude Code tool loops need a workplace trial. The synthetic demo is not evidence of regional model availability. Profiles requiring cross-region inference are excluded even if that leaves no Claude choice.
 - Input-token limits are tokenizer estimates over serialized prompts, system instructions and tools. Byte/output caps are deterministic; Bedrock enforces actual model context. This POC accepts text/tool calls and rejects image/document/audio/video payloads.
 - API translation does not guarantee coding quality or Claude feature parity. Every approved profile is reached through the Bedrock **Converse** route, because an application inference profile ARN names no provider and LiteLLM refuses the invoke route for it. Converse accepts fewer optional parameters than the Anthropic Messages API, so unsupported ones are dropped; thinking and tool calls are kept. Thinking, caching, search, auto-mode and beta features need model-specific testing.
 - Gateway budgets require PostgreSQL and token/pricing accounting. Unknown pricing is blocked; profiles carry `base_model` for lookup. Budgets/reservations are not an exact AWS billing ceiling: reconcile prices, caching, interruptions and in-flight calls against AWS usage. The master key is for administration and the hook rejects it for inference.

@@ -4,12 +4,12 @@ import argparse
 import os
 import secrets
 import shutil
-import subprocess
 import sys
 import webbrowser
 from pathlib import Path
 
 from .config import ConfigError, atomic_json, atomic_text, read_config, read_env, read_json, write_env
+from .containers import ENGINES, run_compose, save_engine, select_runtime
 from .local_state import client_keys_path, write_runtime_view
 
 
@@ -41,26 +41,6 @@ def initialize(root: Path, aws_profile: str | None = None, aws_auth: str = "auto
     print("Next: set your project tag or profile ARNs, then run discover.")
 
 
-def docker(root: Path, args: list[str], *, region: str = "eu-west-2"):
-    if not shutil.which("docker"):
-        raise ValueError("Docker Engine or Docker Desktop with Compose v2 is required for the live gateway. The demo works without it.")
-    command = ["docker", "compose", "-f", str(root / "compose.yaml")]
-    runner_env = None
-    if args[:1] != ["down"]:
-        import yaml
-
-        from .aws_auth import compose_auth, resolve_auth
-        overlay, runner_env = compose_auth(resolve_auth(root), region=region)
-        state = root / "state"
-        state.mkdir(exist_ok=True)
-        overlay_path = state / "compose.aws.yaml"
-        atomic_text(overlay_path, yaml.safe_dump(overlay, sort_keys=False))
-        command.extend(["-f", str(overlay_path)])
-    result = subprocess.run([*command, *args], cwd=root, env=runner_env, check=False)
-    if result.returncode:
-        raise ValueError(f"Docker Compose failed with exit code {result.returncode}")
-
-
 def print_report(report):
     print(f"Region: {report['region']} | catalogue: {report['mode']}")
     for name, project in report["projects"].items():
@@ -90,8 +70,12 @@ def main(argv=None):
     sub.add_parser("render", help="Generate LiteLLM config and a scoped IAM policy template")
     preflight = sub.add_parser("preflight", help="Audit the approved models against the pinned LiteLLM")
     preflight.add_argument("--catalog", type=Path, default=None, help="Catalogue to audit; defaults to state/catalog.json")
-    sub.add_parser("up", help="Start the gateway and persistent database with Docker Compose")
+    engine = sub.add_parser("engine", help="Show or save the Docker/Podman Compose selection")
+    engine.add_argument("selection", nargs="?", choices=ENGINES)
+    sub.add_parser("up", help="Start the gateway and persistent database with Docker or Podman Compose")
     sub.add_parser("down", help="Stop containers; keep the database volume")
+    sub.add_parser("ps", help="Show the selected engine's Compose services")
+    sub.add_parser("logs", help="Show the last 100 gateway log lines using the selected engine")
     sub.add_parser("provision", help="Create/update project teams and restricted virtual keys")
     models = sub.add_parser("models", help="List the selected project's approved aliases")
     models.add_argument("--project", required=True)
@@ -101,7 +85,7 @@ def main(argv=None):
     launch.add_argument("--cwd", type=Path, help="Code repository/folder to open in Claude Code")
     launch.add_argument("extra", nargs=argparse.REMAINDER)
     for command in ("portal", "demo"):
-        serve = sub.add_parser(command, help="Open the project screen" if command == "portal" else "Try the project screen without AWS or Docker")
+        serve = sub.add_parser(command, help="Open the project screen" if command == "portal" else "Try the project screen without AWS or containers")
         serve.add_argument("--port", type=int, default=8080)
         serve.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
@@ -123,10 +107,28 @@ def main(argv=None):
             return
         if args.command == "doctor":
             print(f"Python: {sys.version.split()[0]}")
-            for command in ("docker", "aws", "claude", "git"):
+            for command in ("docker", "podman", "podman-compose", "aws", "claude", "git"):
                 print(f"{command}: {'available' if shutil.which(command) else 'not found'}")
+            try:
+                runtime = select_runtime(root)
+                print(f"Selected engine: {runtime.engine} | Compose: {runtime.version}")
+                if runtime.provider:
+                    print(f"Podman Compose provider: {runtime.provider}")
+            except ValueError as error:
+                print(f"Containers: {error}")
             print(f"Project config: {'present' if (root / 'projects.toml').exists() else 'run init'}")
             print("No AWS credentials or model calls were tested.")
+            return
+        if args.command == "engine":
+            if args.selection:
+                save_engine(root, args.selection)
+                print(f"Saved container engine: {args.selection}")
+            runtime = select_runtime(root)
+            print(f"Selected engine: {runtime.engine} | Compose: {runtime.version}")
+            return
+        if args.command in {"down", "ps", "logs"}:
+            commands = {"down": ["down"], "ps": ["ps"], "logs": ["logs", "--tail", "100", "gateway"]}
+            run_compose(root, commands[args.command])
             return
         if args.command == "preflight":
             from .preflight import main as preflight_main
@@ -151,9 +153,6 @@ def main(argv=None):
                 atomic_json(state / "catalog.json", report)
                 print_report(report)
                 return
-            if args.command == "down":
-                docker(root, ["down"])
-                return
             report = read_json(state / "catalog.json")
             if args.command in ("render", "up"):
                 from .admission import check_catalog_fresh
@@ -172,7 +171,7 @@ def main(argv=None):
                 write_runtime_view(state, report, rendered)
                 print("Generated state/litellm.yaml and state/iam-policy.json.")
                 if args.command == "up":
-                    docker(root, ["up", "-d", "--force-recreate", "gateway"], region=config["region"])
+                    run_compose(root, ["up", "-d", "--force-recreate", "gateway"], region=config["region"])
                     print("Gateway: http://127.0.0.1:4000 | Admin: http://127.0.0.1:4000/ui")
                     print("Wait for startup, then run provision. UI password is in .env.")
                 return

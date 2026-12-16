@@ -6,7 +6,7 @@ from pathlib import Path
 def package(root: Path, destination: Path):
     include = [
         "README.md", "LICENSE", "pyproject.toml", ".gitignore", "projects.example.toml",
-        "compose.yaml", "gateway_hook.py", "bootstrap.py", "Setup.cmd", "setup.sh",
+        "compose.yaml", "compose.podman.yaml", "gateway_hook.py", "bootstrap.py", "Setup.cmd", "setup.sh",
     ]
     local_notes = {"AGENTS.MD", "DEVELOPMENT.MD", "ACCEPTANCE.MD", "PILOT.MD", "VERIFICATION.MD"}
     files = [root / name for name in include]
